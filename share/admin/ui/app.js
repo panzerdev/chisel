@@ -50,6 +50,7 @@
     detailPath: document.getElementById('detailPath'),
     detailStatusCode: document.getElementById('detailStatusCode'),
     detailReplayTag: document.getElementById('detailReplayTag'),
+    detailUser: document.getElementById('detailUser'),
     detailHost: document.getElementById('detailHost'),
     detailTunnel: document.getElementById('detailTunnel'),
     detailTarget: document.getElementById('detailTarget'),
@@ -620,6 +621,7 @@
       return (
         (item.path || '').toLowerCase().includes(q) ||
         (item.host || '').toLowerCase().includes(q) ||
+        (item.user || '').toLowerCase().includes(q) ||
         (item.tunnel || '').toLowerCase().includes(q) ||
         String(item.statusCode).includes(q)
       );
@@ -629,7 +631,7 @@
     const renderKey = [
       capturedList.length,
       selectedId,
-      filtered.map(item => `${item.id}:${item.statusCode}:${item.durationMs}`).join(',')
+      filtered.map(item => `${item.id}:${item.statusCode}:${item.durationMs}:${item.user || ''}`).join(',')
     ].join('|');
 
     if (renderKey === lastRenderedListKey) {
@@ -666,7 +668,7 @@
             <span class="status-pill tabular ${statusClass(item.statusCode)}">${item.statusCode}</span>
           </div>
           <div class="req-item-meta">
-            <span class="req-item-host">${escapeHtml(item.host || item.tunnel)} &middot; ${escapeHtml(item.direction)}</span>
+            <span class="req-item-host">${item.user ? `${escapeHtml(item.user)} &middot; ` : ''}${escapeHtml(item.host || item.tunnel)} &middot; ${escapeHtml(item.direction)}</span>
             <span class="tabular">${replayChip} ${item.durationMs}ms &middot; ${ts}</span>
           </div>
         </button>
@@ -760,6 +762,7 @@
       elements.detailReplayTag.style.display = 'none';
     }
 
+    elements.detailUser.textContent = ex.user || '-';
     elements.detailHost.textContent = ex.host || '-';
     elements.detailTunnel.textContent = `${ex.tunnel || '-'} (${ex.direction || '-'})`;
     elements.detailTarget.textContent = ex.targetAddr || '-';

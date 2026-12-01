@@ -229,7 +229,7 @@
             <div class="header-controls">
               <div class="search-wrap">
                 <svg class="search-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
-                <input type="search" id="reqSearchInput" class="input-control input-sm" placeholder="Filter path, host, status..." aria-label="Filter captured requests">
+                <input type="search" id="reqSearchInput" class="input-control input-sm" placeholder="Filter path, host, user, status..." aria-label="Filter captured requests">
               </div>
               <select id="reqMethodFilter" class="input-control input-sm" aria-label="Filter by HTTP method">
                 <option value="">All Methods</option>
@@ -287,6 +287,7 @@
                 </div>
 
                 <div class="detail-meta-strip">
+                  <span>User: <strong id="detailUser" class="mono">-</strong></span>
                   <span>Host: <strong id="detailHost" class="mono">-</strong></span>
                   <span>Tunnel: <strong id="detailTunnel" class="mono">-</strong></span>
                   <span>Target: <strong id="detailTarget" class="mono">-</strong></span>

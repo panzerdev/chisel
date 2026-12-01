@@ -31,7 +31,7 @@ func TestInspectorPassiveHTTPKeepAlive(t *testing.T) {
 	clientLeft, pipeSrc := net.Pipe()
 	pipeDst, serverRight := net.Pipe()
 
-	wrappedSrc, wrappedDst, cleanup := hub.WrapPipe("outbound", "127.0.0.1:8080", "127.0.0.1:8080", pipeSide{pipeSrc}, pipeSide{pipeDst})
+	wrappedSrc, wrappedDst, cleanup := hub.WrapPipeForUser("alice")("outbound", "127.0.0.1:8080", "127.0.0.1:8080", pipeSide{pipeSrc}, pipeSide{pipeDst})
 
 	var pipeWG sync.WaitGroup
 	pipeWG.Add(1)
@@ -121,16 +121,19 @@ func TestInspectorPassiveHTTPKeepAlive(t *testing.T) {
 	}
 
 	// Newest first
-	if summaries[0].Method != "POST" || summaries[0].Path != "/second" {
+	if summaries[0].Method != "POST" || summaries[0].Path != "/second" || summaries[0].User != "alice" {
 		t.Fatalf("unexpected newest summary: %+v", summaries[0])
 	}
-	if summaries[1].Method != "GET" || summaries[1].Path != "/first?a=1" {
+	if summaries[1].Method != "GET" || summaries[1].Path != "/first?a=1" || summaries[1].User != "alice" {
 		t.Fatalf("unexpected older summary: %+v", summaries[1])
 	}
 
 	fullPOST := hub.GetExchange(summaries[0].ID)
 	if fullPOST == nil {
 		t.Fatalf("expected GetExchange(%d) non-nil", summaries[0].ID)
+	}
+	if fullPOST.User != "alice" {
+		t.Fatalf("expected user alice, got %q", fullPOST.User)
 	}
 	if fullPOST.ReqBody != payload2 {
 		t.Fatalf("expected request body %q, got %q", payload2, fullPOST.ReqBody)
@@ -257,6 +260,7 @@ func TestInspectorAPIRoutesAndReplay(t *testing.T) {
 
 		hub.AddExchange(&HTTPExchange{
 			Timestamp:  time.Now(),
+			User:       "bob",
 			Tunnel:     "8080:" + targetAddr,
 			Direction:  "outbound",
 			TargetAddr: targetAddr,
@@ -286,7 +290,7 @@ func TestInspectorAPIRoutesAndReplay(t *testing.T) {
 		if err := json.Unmarshal(replayRec.Body.Bytes(), &replayed); err != nil {
 			t.Fatalf("decode replay response: %v", err)
 		}
-		if replayed.StatusCode != http.StatusCreated || replayed.ReplayedFrom != 1 {
+		if replayed.StatusCode != http.StatusCreated || replayed.ReplayedFrom != 1 || replayed.User != "bob" {
 			t.Fatalf("unexpected replayed exchange: %+v", replayed)
 		}
 		if !strings.Contains(replayed.RespBody, `"custom":"new-val"`) || !strings.Contains(replayed.RespBody, `"body":"hello"`) {

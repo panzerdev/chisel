@@ -39,6 +39,7 @@ var errStreamAborted = errors.New("inspection stream aborted")
 type HTTPExchange struct {
 	ID           int64               `json:"id"`
 	Timestamp    time.Time           `json:"timestamp"`
+	User         string              `json:"user,omitempty"`
 	Tunnel       string              `json:"tunnel"`
 	Direction    string              `json:"direction"`
 	TargetAddr   string              `json:"targetAddr"`
@@ -66,6 +67,7 @@ type HTTPExchange struct {
 type HTTPExchangeSummary struct {
 	ID           int64     `json:"id"`
 	Timestamp    time.Time `json:"timestamp"`
+	User         string    `json:"user,omitempty"`
 	Tunnel       string    `json:"tunnel"`
 	Direction    string    `json:"direction"`
 	Method       string    `json:"method"`
@@ -90,6 +92,7 @@ func (e *HTTPExchange) summary() HTTPExchangeSummary {
 	return HTTPExchangeSummary{
 		ID:           e.ID,
 		Timestamp:    e.Timestamp,
+		User:         e.User,
 		Tunnel:       e.Tunnel,
 		Direction:    e.Direction,
 		Method:       e.Method,
@@ -218,21 +221,28 @@ func (r *inspectRWC) CloseWrite() error {
 
 // WrapPipe wraps src and dst for passive HTTP/1.1 inspection if capture is enabled.
 func (h *Hub) WrapPipe(direction, tunnelLabel, targetAddr string, src, dst io.ReadWriteCloser) (io.ReadWriteCloser, io.ReadWriteCloser, func()) {
-	if !h.IsCaptureEnabled() {
-		return src, dst, nil
-	}
-	reqStream := newChunkStream()
-	respStream := newChunkStream()
+	return h.WrapPipeForUser("")(direction, tunnelLabel, targetAddr, src, dst)
+}
 
-	go h.inspectHTTPStream(direction, tunnelLabel, targetAddr, reqStream, respStream)
+// WrapPipeForUser returns a PipeInspector callback tagged with the authenticated Chisel user.
+func (h *Hub) WrapPipeForUser(user string) func(direction, tunnelLabel, targetAddr string, src, dst io.ReadWriteCloser) (io.ReadWriteCloser, io.ReadWriteCloser, func()) {
+	return func(direction, tunnelLabel, targetAddr string, src, dst io.ReadWriteCloser) (io.ReadWriteCloser, io.ReadWriteCloser, func()) {
+		if !h.IsCaptureEnabled() {
+			return src, dst, nil
+		}
+		reqStream := newChunkStream()
+		respStream := newChunkStream()
 
-	wrappedSrc := &inspectRWC{inner: src, stream: reqStream}
-	wrappedDst := &inspectRWC{inner: dst, stream: respStream}
-	cleanup := func() {
-		reqStream.Close()
-		respStream.Close()
+		go h.inspectHTTPStream(user, direction, tunnelLabel, targetAddr, reqStream, respStream)
+
+		wrappedSrc := &inspectRWC{inner: src, stream: reqStream}
+		wrappedDst := &inspectRWC{inner: dst, stream: respStream}
+		cleanup := func() {
+			reqStream.Close()
+			respStream.Close()
+		}
+		return wrappedSrc, wrappedDst, cleanup
 	}
-	return wrappedSrc, wrappedDst, cleanup
 }
 
 // sniffHTTPMethod reads initial bytes from reqStream and checks if they match
@@ -271,7 +281,7 @@ func sniffHTTPMethod(r io.Reader) ([]byte, bool) {
 	return prefix, false
 }
 
-func (h *Hub) inspectHTTPStream(direction, tunnelLabel, targetAddr string, reqStream, respStream *chunkStream) {
+func (h *Hub) inspectHTTPStream(user, direction, tunnelLabel, targetAddr string, reqStream, respStream *chunkStream) {
 	defer reqStream.Abort()
 	defer respStream.Abort()
 
@@ -324,6 +334,7 @@ func (h *Hub) inspectHTTPStream(direction, tunnelLabel, targetAddr string, reqSt
 
 		ex := &HTTPExchange{
 			Timestamp:     reqStart,
+			User:          user,
 			Tunnel:        tunnelLabel,
 			Direction:     direction,
 			TargetAddr:    targetAddr,
@@ -536,6 +547,7 @@ func (h *Hub) ReplayExchange(ctx context.Context, id int64, opts *ReplayOptions)
 
 	replayed := &HTTPExchange{
 		Timestamp:     start,
+		User:          orig.User,
 		Tunnel:        orig.Tunnel,
 		Direction:     orig.Direction,
 		TargetAddr:    orig.TargetAddr,

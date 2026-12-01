@@ -223,7 +223,7 @@ func NewClient(c *Config) (*Client, error) {
 			Addr: c.Admin,
 			Auth: c.AdminAuth,
 		})
-		pipeInspector = hub.WrapPipe
+		pipeInspector = hub.WrapPipeForUser(user)
 	}
 	//prepare client tunnel
 	client.tunnel = tunnel.New(tunnel.Config{
