@@ -92,7 +92,7 @@ func (t *Tunnel) handleSSHChannel(ctx context.Context, ch ssh.NewChannel) {
 	} else if udp {
 		err = t.handleUDP(l, stream, hostPort)
 	} else {
-		err = t.handleTCP(l, stream, dst)
+		err = t.handleTCP(l, hostPort, stream, dst)
 	}
 	t.connStats.Close()
 	errmsg := ""
@@ -106,8 +106,12 @@ func (t *Tunnel) handleSocks(src io.ReadWriteCloser) error {
 	return t.socksServer.ServeConn(cnet.NewRWCConn(src))
 }
 
-func (t *Tunnel) handleTCP(l *cio.Logger, src io.ReadWriteCloser, dst net.Conn) error {
-	s, r := cio.Pipe(src, dst)
+func (t *Tunnel) handleTCP(l *cio.Logger, hostPort string, src io.ReadWriteCloser, dst net.Conn) error {
+	wrappedSrc, wrappedDst, cleanup := t.inspectPipe("outbound", hostPort, hostPort, src, dst)
+	if cleanup != nil {
+		defer cleanup()
+	}
+	s, r := cio.Pipe(wrappedSrc, wrappedDst)
 	l.Debugf("sent %s received %s", sizestr.ToString(s), sizestr.ToString(r))
 	return nil
 }

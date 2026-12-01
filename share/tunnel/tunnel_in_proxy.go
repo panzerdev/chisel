@@ -15,6 +15,7 @@ import (
 //sshTunnel exposes a subset of Tunnel to subtypes
 type sshTunnel interface {
 	getSSH(ctx context.Context) ssh.Conn
+	inspectPipe(direction, tunnelLabel, targetAddr string, src, dst io.ReadWriteCloser) (io.ReadWriteCloser, io.ReadWriteCloser, func())
 }
 
 //Proxy is the inbound portion of a Tunnel
@@ -156,7 +157,20 @@ func (p *Proxy) pipeRemote(ctx context.Context, src io.ReadWriteCloser) {
 		return
 	}
 	go ssh.DiscardRequests(reqs)
+	var pipeSrc, pipeDst io.ReadWriteCloser = src, dst
+	if !p.remote.Stdio {
+		host := p.remote.LocalHost
+		if host == "" || host == "0.0.0.0" || host == "::" || host == "[::]" {
+			host = "127.0.0.1"
+		}
+		targetAddr := net.JoinHostPort(host, p.remote.LocalPort)
+		var cleanup func()
+		pipeSrc, pipeDst, cleanup = p.sshTun.inspectPipe("inbound", p.remote.String(), targetAddr, src, dst)
+		if cleanup != nil {
+			defer cleanup()
+		}
+	}
 	//then pipe
-	s, r := cio.Pipe(src, dst)
+	s, r := cio.Pipe(pipeSrc, pipeDst)
 	l.Debugf("Close (sent %s received %s)", sizestr.ToString(s), sizestr.ToString(r))
 }

@@ -112,6 +112,9 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/sessions", s.handleSessions)
 	mux.HandleFunc("/api/v1/sessions/", s.handleSessionDetail)
 	mux.HandleFunc("/api/v1/tunnels", s.handleTunnels)
+	mux.HandleFunc("/api/v1/requests", s.handleRequests)
+	mux.HandleFunc("/api/v1/requests/capture", s.handleRequestsCapture)
+	mux.HandleFunc("/api/v1/requests/", s.handleRequestDetail)
 	mux.HandleFunc("/api/v1/reconnect", s.handleReconnect)
 	mux.HandleFunc("/api/v1/events", s.handleEvents)
 
@@ -197,6 +200,97 @@ func (s *Server) handleTunnels(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(tunnels)
+}
+
+func (s *Server) handleRequests(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		resp := struct {
+			Capturing bool                  `json:"capturing"`
+			Requests  []HTTPExchangeSummary `json:"requests"`
+		}{
+			Capturing: s.hub.IsCaptureEnabled(),
+			Requests:  s.hub.GetExchangeSummaries(),
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(resp)
+	case http.MethodDelete:
+		s.hub.ClearExchanges()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"cleared"}`))
+	default:
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleRequestsCapture(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
+		http.Error(w, "Invalid JSON payload", http.StatusBadRequest)
+		return
+	}
+	s.hub.SetCaptureEnabled(body.Enabled)
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]bool{"capturing": body.Enabled})
+}
+
+func (s *Server) handleRequestDetail(w http.ResponseWriter, r *http.Request) {
+	rest := strings.TrimPrefix(r.URL.Path, "/api/v1/requests/")
+	isReplay := false
+	if strings.HasSuffix(rest, "/replay") {
+		isReplay = true
+		rest = strings.TrimSuffix(rest, "/replay")
+	}
+	id, err := strconv.ParseInt(rest, 10, 64)
+	if err != nil || id <= 0 {
+		http.Error(w, "Invalid request ID", http.StatusBadRequest)
+		return
+	}
+
+	if isReplay {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var opts ReplayOptions
+		if r.Body != nil {
+			decErr := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256*1024)).Decode(&opts)
+			if decErr != nil && decErr.Error() != "EOF" {
+				http.Error(w, "Invalid replay JSON payload", http.StatusBadRequest)
+				return
+			}
+		}
+		replayed, err := s.hub.ReplayExchange(r.Context(), id, &opts)
+		if err != nil {
+			if strings.Contains(err.Error(), "not found") {
+				http.Error(w, err.Error(), http.StatusNotFound)
+			} else {
+				http.Error(w, err.Error(), http.StatusBadGateway)
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(replayed)
+		return
+	}
+
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	ex := s.hub.GetExchange(id)
+	if ex == nil {
+		http.Error(w, "Request not found", http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(ex)
 }
 
 func (s *Server) handleReconnect(w http.ResponseWriter, r *http.Request) {

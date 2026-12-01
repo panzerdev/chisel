@@ -208,6 +208,9 @@ func (s *Server) handleWebsocket(w http.ResponseWriter, req *http.Request) {
 		Socks:     s.config.Socks5,
 		KeepAlive: s.config.KeepAlive,
 	}
+	if s.AdminServer != nil {
+		tunnelConfig.PipeInspector = s.AdminServer.Hub().WrapPipe
+	}
 	//enforce ACL on every channel, not just the initial config.
 	//the user is re-resolved from the live index per channel, so
 	//authfile reloads apply to connected clients' new tunnels

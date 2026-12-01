@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -209,16 +210,9 @@ func NewClient(c *Config) (*Client, error) {
 		HostKeyCallback: client.verifyServer,
 		Timeout:         settings.EnvDuration("SSH_TIMEOUT", 30*time.Second),
 	}
-	//prepare client tunnel
-	client.tunnel = tunnel.New(tunnel.Config{
-		Logger:    client.Logger,
-		Inbound:   true, //client always accepts inbound
-		Outbound:  hasReverse,
-		Socks:     hasReverse && hasSocks,
-		KeepAlive: client.config.KeepAlive,
-	})
 	client.connState = "disconnected"
 	client.reconnectCh = make(chan struct{}, 1)
+	var pipeInspector func(string, string, string, io.ReadWriteCloser, io.ReadWriteCloser) (io.ReadWriteCloser, io.ReadWriteCloser, func())
 	if c.Admin != "" {
 		hub := admin.NewHub("client", chshare.BuildVersion, runtime.Version())
 		hub.SetClientStateProvider(client.GetClientState, client.TriggerReconnect)
@@ -229,7 +223,17 @@ func NewClient(c *Config) (*Client, error) {
 			Addr: c.Admin,
 			Auth: c.AdminAuth,
 		})
+		pipeInspector = hub.WrapPipe
 	}
+	//prepare client tunnel
+	client.tunnel = tunnel.New(tunnel.Config{
+		Logger:        client.Logger,
+		Inbound:       true, //client always accepts inbound
+		Outbound:      hasReverse,
+		Socks:         hasReverse && hasSocks,
+		KeepAlive:     client.config.KeepAlive,
+		PipeInspector: pipeInspector,
+	})
 	return client, nil
 }
 

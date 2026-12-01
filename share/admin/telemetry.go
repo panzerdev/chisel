@@ -72,10 +72,11 @@ type SystemStatus struct {
 	TotalBytesRecv  int64        `json:"totalBytesRecv"`
 	RateSentSec     int64        `json:"rateSentSec"`
 	RateRecvSec     int64        `json:"rateRecvSec"`
-	ActiveSessions  int          `json:"activeSessions"`
-	ActiveTunnels   int          `json:"activeTunnels"`
-	Server          *ServerState `json:"server,omitempty"`
-	Client          *ClientState `json:"client,omitempty"`
+	ActiveSessions   int          `json:"activeSessions"`
+	ActiveTunnels    int          `json:"activeTunnels"`
+	CapturedRequests int          `json:"capturedRequests"`
+	Server           *ServerState `json:"server,omitempty"`
+	Client           *ClientState `json:"client,omitempty"`
 }
 
 // Hub coordinates real-time telemetry, session lists, bandwidth tracking, and logs
@@ -95,9 +96,14 @@ type Hub struct {
 	rateRecv  atomic.Int64
 
 	// Log buffer
-	logs       []LogEntry
-	maxLogs    int
+	logs        []LogEntry
+	maxLogs     int
 	subscribers map[chan string]struct{}
+
+	// HTTP traffic inspector buffer
+	captureEnabled atomic.Bool
+	nextExchangeID atomic.Int64
+	exchanges      []*HTTPExchange
 
 	// Callbacks to query live server or client state
 	serverStateFn func() *ServerState
@@ -116,7 +122,9 @@ func NewHub(mode, version, goVersion string) *Hub {
 		maxLogs:     150,
 		logs:        make([]LogEntry, 0, 150),
 		subscribers: make(map[chan string]struct{}),
+		exchanges:   make([]*HTTPExchange, 0, maxExchanges),
 	}
+	h.captureEnabled.Store(true)
 	go h.meterLoop()
 	return h
 }
@@ -225,6 +233,8 @@ func (h *Hub) Status() *SystemStatus {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 
+	st.CapturedRequests = len(h.exchanges)
+
 	if h.serverStateFn != nil {
 		st.Server = h.serverStateFn()
 		if st.Server != nil {
@@ -268,4 +278,61 @@ func (h *Hub) TriggerReconnect() bool {
 // FormatBytes returns human readable string for bytes
 func FormatBytes(b int64) string {
 	return sizestr.ToString(b)
+}
+
+// IsCaptureEnabled reports whether passive HTTP inspection is active.
+func (h *Hub) IsCaptureEnabled() bool {
+	return h.captureEnabled.Load()
+}
+
+// SetCaptureEnabled turns passive HTTP inspection on or off.
+func (h *Hub) SetCaptureEnabled(enabled bool) {
+	h.captureEnabled.Store(enabled)
+}
+
+// AddExchange assigns an ID and stores a captured HTTP exchange in the ring buffer.
+func (h *Hub) AddExchange(ex *HTTPExchange) {
+	if ex == nil {
+		return
+	}
+	if ex.ID == 0 {
+		ex.ID = h.nextExchangeID.Add(1)
+	}
+	h.mu.Lock()
+	if len(h.exchanges) >= maxExchanges {
+		h.exchanges = h.exchanges[1:]
+	}
+	h.exchanges = append(h.exchanges, ex)
+	h.mu.Unlock()
+}
+
+// GetExchangeSummaries returns lightweight summaries of captured HTTP exchanges, newest first.
+func (h *Hub) GetExchangeSummaries() []HTTPExchangeSummary {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	out := make([]HTTPExchangeSummary, 0, len(h.exchanges))
+	for i := len(h.exchanges) - 1; i >= 0; i-- {
+		out = append(out, h.exchanges[i].summary())
+	}
+	return out
+}
+
+// GetExchange returns a copy of the full captured HTTP exchange by ID, or nil if missing.
+func (h *Hub) GetExchange(id int64) *HTTPExchange {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for i := len(h.exchanges) - 1; i >= 0; i-- {
+		if h.exchanges[i].ID == id {
+			cp := *h.exchanges[i]
+			return &cp
+		}
+	}
+	return nil
+}
+
+// ClearExchanges empties the captured HTTP exchange buffer.
+func (h *Hub) ClearExchanges() {
+	h.mu.Lock()
+	h.exchanges = h.exchanges[:0]
+	h.mu.Unlock()
 }

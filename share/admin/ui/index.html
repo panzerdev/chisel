@@ -15,7 +15,7 @@
     <header class="app-header">
       <div class="header-left">
         <div class="brand">
-          <div class="brand-logo">
+          <div class="brand-logo" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
               <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
             </svg>
@@ -25,94 +25,140 @@
             <span class="brand-subtitle">ADMIN CONSOLE</span>
           </div>
         </div>
-        <div id="modeBadge" class="badge badge-mode">INITIALIZING...</div>
-        <div id="connBadge" class="badge badge-status">CHECKING</div>
+        <div class="header-badges">
+          <span id="modeBadge" class="badge badge-mode">INITIALIZING...</span>
+          <span id="connBadge" class="badge badge-status">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span id="connBadgeText">CHECKING</span>
+          </span>
+        </div>
       </div>
-      
+
       <div class="header-right">
         <div class="sys-info">
-          <span class="sys-item">Uptime: <strong id="uptimeVal">0s</strong></span>
-          <span class="sys-item">Ver: <strong id="verVal">-</strong></span>
+          <span class="sys-item">Uptime <strong id="uptimeVal" class="tabular">0s</strong></span>
+          <span class="sys-divider" aria-hidden="true"></span>
+          <span class="sys-item">Ver <strong id="verVal" class="tabular">-</strong></span>
         </div>
-        <button id="reconnectBtn" class="btn btn-action" style="display: none;">
-          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
+        <button id="reconnectBtn" class="btn btn-action" type="button" style="display: none;">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
           Reconnect Now
         </button>
       </div>
     </header>
 
+    <!-- Client Connection Info Strip (Client mode only) -->
+    <section id="clientInfoBanner" class="client-banner" style="display: none;" aria-label="Client connection details">
+      <div class="client-banner-item">
+        <span class="cb-label">Upstream Server</span>
+        <code id="clientServerUrl" class="cb-val mono">-</code>
+      </div>
+      <div class="client-banner-item">
+        <span class="cb-label">Latency</span>
+        <span id="clientLatency" class="cb-val mono tabular">-</span>
+      </div>
+      <div class="client-banner-item">
+        <span class="cb-label">Fingerprint</span>
+        <code id="clientFingerprint" class="cb-val mono">-</code>
+      </div>
+      <div class="client-banner-item" id="clientRetryGroup" style="display: none;">
+        <span class="cb-label">Retry Attempt</span>
+        <span id="clientRetryInfo" class="cb-val mono tabular">-</span>
+      </div>
+    </section>
+
     <!-- Metrics Stat Bar -->
-    <section class="stats-grid">
+    <section class="stats-grid" aria-label="Live telemetry metrics">
       <div class="stat-card">
-        <div class="stat-icon icon-cyan">
+        <div class="stat-icon icon-cyan" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
         </div>
         <div class="stat-meta">
           <span class="stat-label">Active Sessions</span>
-          <div class="stat-value" id="activeSessionsCount">0</div>
+          <div class="stat-value tabular" id="activeSessionsCount">0</div>
+          <span class="stat-sub">SSH + WebSocket</span>
         </div>
       </div>
 
       <div class="stat-card">
-        <div class="stat-icon icon-purple">
+        <div class="stat-icon icon-purple" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect><rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect><line x1="6" y1="6" x2="6.01" y2="6"></line><line x1="6" y1="18" x2="6.01" y2="18"></line></svg>
         </div>
         <div class="stat-meta">
           <span class="stat-label">Active Tunnels</span>
-          <div class="stat-value" id="activeTunnelsCount">0</div>
+          <div class="stat-value tabular" id="activeTunnelsCount">0</div>
+          <span class="stat-sub">TCP / UDP / SOCKS5</span>
         </div>
       </div>
 
-      <div class="stat-card">
-        <div class="stat-icon icon-green">
+      <div class="stat-card stat-card-spark">
+        <div class="stat-icon icon-green" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"></polyline><polyline points="17 6 23 6 23 12"></polyline></svg>
         </div>
         <div class="stat-meta">
           <span class="stat-label">Outbound Rate</span>
-          <div class="stat-value" id="rateSentVal">0 B/s</div>
-          <span class="stat-sub">Total: <span id="totalSentVal">0 B</span></span>
+          <div class="stat-value tabular" id="rateSentVal">0 B/s</div>
+          <span class="stat-sub tabular">Total: <span id="totalSentVal">0 B</span></span>
         </div>
+        <svg class="sparkline spark-green" id="sparkSent" viewBox="0 0 100 32" preserveAspectRatio="none" aria-hidden="true"></svg>
       </div>
 
-      <div class="stat-card">
-        <div class="stat-icon icon-blue">
+      <div class="stat-card stat-card-spark">
+        <div class="stat-icon icon-blue" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 18 13.5 8.5 8.5 13.5 1 6"></polyline><polyline points="17 18 23 18 23 12"></polyline></svg>
         </div>
         <div class="stat-meta">
           <span class="stat-label">Inbound Rate</span>
-          <div class="stat-value" id="rateRecvVal">0 B/s</div>
-          <span class="stat-sub">Total: <span id="totalRecvVal">0 B</span></span>
+          <div class="stat-value tabular" id="rateRecvVal">0 B/s</div>
+          <span class="stat-sub tabular">Total: <span id="totalRecvVal">0 B</span></span>
         </div>
+        <svg class="sparkline spark-blue" id="sparkRecv" viewBox="0 0 100 32" preserveAspectRatio="none" aria-hidden="true"></svg>
       </div>
     </section>
 
     <!-- Main Navigation Tabs -->
-    <nav class="tab-nav">
-      <button class="tab-btn active" data-target="panelTunnels">
-        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polyline points="2 17 12 22 22 17"></polyline><polyline points="2 12 12 17 22 12"></polyline></svg>
-        Tunnels & Remotes
+    <nav class="tab-nav" role="tablist" aria-label="Console Sections">
+      <button class="tab-btn active" id="tabTunnels" role="tab" aria-selected="true" aria-controls="panelTunnels" data-target="panelTunnels" type="button">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polyline points="2 17 12 22 22 17"></polyline><polyline points="2 12 12 17 22 12"></polyline></svg>
+        <span>Tunnels &amp; Remotes</span>
+        <span class="tab-count tabular" id="tabTunnelsCount">0</span>
       </button>
-      <button class="tab-btn" id="sessionsTabBtn" data-target="panelSessions">
-        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="8.5" cy="7" r="4"></circle><line x1="20" y1="8" x2="20" y2="14"></line><line x1="23" y1="11" x2="17" y2="11"></line></svg>
-        Active Sessions
+
+      <button class="tab-btn" id="sessionsTabBtn" role="tab" aria-selected="false" aria-controls="panelSessions" data-target="panelSessions" type="button">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="8.5" cy="7" r="4"></circle><line x1="20" y1="8" x2="20" y2="14"></line><line x1="23" y1="11" x2="17" y2="11"></line></svg>
+        <span>Active Sessions</span>
+        <span class="tab-count tabular" id="tabSessionsCount">0</span>
       </button>
-      <button class="tab-btn" data-target="panelLogs">
-        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg>
-        Live Activity Logs
+
+      <button class="tab-btn" id="inspectorTabBtn" role="tab" aria-selected="false" aria-controls="panelInspector" data-target="panelInspector" type="button">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"></path><line x1="8" y1="12" x2="16" y2="12"></line><polyline points="12 8 16 12 12 16"></polyline></svg>
+        <span>HTTP Inspector</span>
+        <span class="tab-count tabular" id="tabInspectorCount">0</span>
+      </button>
+
+      <button class="tab-btn" id="logsTabBtn" role="tab" aria-selected="false" aria-controls="panelLogs" data-target="panelLogs" type="button">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg>
+        <span>Live Logs</span>
       </button>
     </nav>
 
     <!-- Tab Panels -->
     <main class="panel-container">
       <!-- Panel: Tunnels -->
-      <div class="tab-panel active" id="panelTunnels">
+      <section class="tab-panel active" id="panelTunnels" role="tabpanel" aria-labelledby="tabTunnels">
         <div class="panel-card">
           <div class="card-header">
             <div>
               <h2 class="card-title">Configured Tunnels</h2>
               <p class="card-desc">Active TCP/UDP forwards, reverse tunnels, and SOCKS5 proxy endpoints.</p>
             </div>
-            <span class="badge badge-pill" id="tunnelBadgeCount">0 Active</span>
+            <div class="header-controls">
+              <div class="search-wrap">
+                <svg class="search-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+                <input type="search" id="tunnelFilterInput" class="input-control input-sm" placeholder="Filter tunnels..." aria-label="Filter tunnels">
+              </div>
+              <span class="badge badge-pill tabular" id="tunnelBadgeCount">0 Active</span>
+            </div>
           </div>
           <div class="table-responsive">
             <table class="data-table" id="tunnelsTable">
@@ -133,17 +179,23 @@
             </table>
           </div>
         </div>
-      </div>
+      </section>
 
       <!-- Panel: Sessions (Server Mode) -->
-      <div class="tab-panel" id="panelSessions">
+      <section class="tab-panel" id="panelSessions" role="tabpanel" aria-labelledby="sessionsTabBtn">
         <div class="panel-card">
           <div class="card-header">
             <div>
               <h2 class="card-title">Client Sessions</h2>
-              <p class="card-desc">Connected clients authenticated over WebSocket & SSH.</p>
+              <p class="card-desc">Connected clients authenticated over WebSocket &amp; SSH, ordered by session ID.</p>
             </div>
-            <span class="badge badge-pill" id="sessionBadgeCount">0 Connected</span>
+            <div class="header-controls">
+              <div class="search-wrap">
+                <svg class="search-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+                <input type="search" id="sessionFilterInput" class="input-control input-sm" placeholder="Filter address or user..." aria-label="Filter sessions">
+              </div>
+              <span class="badge badge-pill tabular" id="sessionBadgeCount">0 Connected</span>
+            </div>
           </div>
           <div class="table-responsive">
             <table class="data-table" id="sessionsTable">
@@ -164,23 +216,164 @@
             </table>
           </div>
         </div>
-      </div>
+      </section>
+
+      <!-- Panel: HTTP Inspector -->
+      <section class="tab-panel" id="panelInspector" role="tabpanel" aria-labelledby="inspectorTabBtn">
+        <div class="panel-card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">HTTP Request &amp; Response Inspector</h2>
+              <p class="card-desc">Passive inspection and one-click replay for plaintext HTTP/1.1 traffic across TCP tunnels.</p>
+            </div>
+            <div class="header-controls">
+              <div class="search-wrap">
+                <svg class="search-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+                <input type="search" id="reqSearchInput" class="input-control input-sm" placeholder="Filter path, host, status..." aria-label="Filter captured requests">
+              </div>
+              <select id="reqMethodFilter" class="input-control input-sm" aria-label="Filter by HTTP method">
+                <option value="">All Methods</option>
+                <option value="GET">GET</option>
+                <option value="POST">POST</option>
+                <option value="PUT">PUT</option>
+                <option value="PATCH">PATCH</option>
+                <option value="DELETE">DELETE</option>
+                <option value="HEAD">HEAD</option>
+                <option value="OPTIONS">OPTIONS</option>
+              </select>
+              <button class="btn btn-sm btn-capture active" id="toggleCaptureBtn" type="button" title="Toggle HTTP traffic capture">
+                <span class="capture-dot" aria-hidden="true"></span>
+                <span id="captureBtnLabel">Capturing</span>
+              </button>
+              <button class="btn btn-sm" id="refreshReqsBtn" type="button" title="Refresh captured requests">Refresh</button>
+              <button class="btn btn-sm btn-danger" id="clearReqsBtn" type="button">Clear</button>
+            </div>
+          </div>
+
+          <div class="inspector-split">
+            <!-- Left List Pane -->
+            <div class="inspector-list-pane">
+              <div class="inspector-list" id="requestsList" role="listbox" aria-label="Captured HTTP Requests">
+                <div class="inspector-empty-list">
+                  <strong>No HTTP requests captured yet</strong>
+                  <p>Send plaintext HTTP/1.1 traffic through any active TCP tunnel to inspect headers, bodies, latency, and replay requests.</p>
+                </div>
+              </div>
+            </div>
+
+            <!-- Right Detail Pane -->
+            <div class="inspector-detail-pane" id="requestDetailPane">
+              <div class="inspector-detail-empty" id="detailEmptyState">
+                <svg viewBox="0 0 24 24" width="36" height="36" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>
+                <h3>Select a request to inspect</h3>
+                <p>Choose any captured exchange on the left to inspect its full request/response headers, payload, or replay it directly.</p>
+              </div>
+
+              <div class="inspector-detail-content" id="detailContent" style="display: none;">
+                <div class="detail-topbar">
+                  <div class="detail-title-row">
+                    <span class="method-pill" id="detailMethod">GET</span>
+                    <code class="detail-path mono" id="detailPath">/</code>
+                    <span class="status-pill tabular" id="detailStatusCode">200</span>
+                    <span class="replay-tag" id="detailReplayTag" style="display: none;">REPLAY</span>
+                  </div>
+                  <div class="detail-actions">
+                    <button class="btn btn-sm btn-action" id="replayBtn" type="button">
+                      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+                      Replay
+                    </button>
+                    <button class="btn btn-sm" id="editReplayBtn" type="button">Edit &amp; Replay</button>
+                  </div>
+                </div>
+
+                <div class="detail-meta-strip">
+                  <span>Host: <strong id="detailHost" class="mono">-</strong></span>
+                  <span>Tunnel: <strong id="detailTunnel" class="mono">-</strong></span>
+                  <span>Target: <strong id="detailTarget" class="mono">-</strong></span>
+                  <span>Duration: <strong id="detailDuration" class="mono tabular">0 ms</strong></span>
+                  <span>Time: <strong id="detailTime" class="mono tabular">-</strong></span>
+                </div>
+
+                <div class="subtab-bar" role="tablist" aria-label="Exchange payload view">
+                  <button class="subtab-btn active" id="subtabReqBtn" data-subtab="req" type="button" role="tab" aria-selected="true">
+                    Request <span class="subtab-size tabular" id="reqSizeTag">0 B</span>
+                  </button>
+                  <button class="subtab-btn" id="subtabRespBtn" data-subtab="resp" type="button" role="tab" aria-selected="false">
+                    Response <span class="subtab-size tabular" id="respSizeTag">0 B</span>
+                  </button>
+                </div>
+
+                <!-- Request Subpane -->
+                <div class="subtab-pane active" id="subpaneReq">
+                  <div class="detail-section">
+                    <div class="section-hdr">
+                      <span>Request Headers</span>
+                    </div>
+                    <div class="headers-table-wrap" id="reqHeadersTable"></div>
+                  </div>
+                  <div class="detail-section">
+                    <div class="section-hdr">
+                      <span>Request Body</span>
+                      <div class="section-tools">
+                        <span class="warn-chip" id="reqTruncBadge" style="display: none;">Truncated (64 KiB cap)</span>
+                        <span class="warn-chip" id="reqBinBadge" style="display: none;">Binary (Base64)</span>
+                        <button class="btn btn-xs" id="reqPrettyBtn" type="button" style="display: none;">Pretty JSON</button>
+                        <button class="btn btn-xs" id="copyReqBodyBtn" type="button">Copy</button>
+                      </div>
+                    </div>
+                    <pre class="payload-pre" id="reqBodyPre"></pre>
+                  </div>
+                </div>
+
+                <!-- Response Subpane -->
+                <div class="subtab-pane" id="subpaneResp">
+                  <div class="detail-section">
+                    <div class="section-hdr">
+                      <span>Response Headers</span>
+                    </div>
+                    <div class="headers-table-wrap" id="respHeadersTable"></div>
+                  </div>
+                  <div class="detail-section">
+                    <div class="section-hdr">
+                      <span>Response Body</span>
+                      <div class="section-tools">
+                        <span class="warn-chip" id="respTruncBadge" style="display: none;">Truncated (64 KiB cap)</span>
+                        <span class="warn-chip" id="respBinBadge" style="display: none;">Binary (Base64)</span>
+                        <button class="btn btn-xs" id="respPrettyBtn" type="button" style="display: none;">Pretty JSON</button>
+                        <button class="btn btn-xs" id="copyRespBodyBtn" type="button">Copy</button>
+                      </div>
+                    </div>
+                    <pre class="payload-pre" id="respBodyPre"></pre>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
 
       <!-- Panel: Logs -->
-      <div class="tab-panel" id="panelLogs">
+      <section class="tab-panel" id="panelLogs" role="tabpanel" aria-labelledby="logsTabBtn">
         <div class="panel-card">
           <div class="card-header">
             <div>
               <h2 class="card-title">Live Log Stream</h2>
               <p class="card-desc">Real-time connection handshakes, SSH channel events, and stream metrics.</p>
             </div>
-            <button class="btn btn-sm" id="clearLogsBtn">Clear</button>
+            <div class="header-controls">
+              <div class="search-wrap">
+                <svg class="search-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+                <input type="search" id="logFilterInput" class="input-control input-sm" placeholder="Filter logs..." aria-label="Filter logs">
+              </div>
+              <button class="btn btn-sm" id="resumeScrollBtn" type="button" style="display: none;">Follow Tail</button>
+              <button class="btn btn-sm" id="clearLogsBtn" type="button">Clear</button>
+            </div>
           </div>
           <div class="terminal-box" id="logsTerminal">
             <div class="log-entry system-msg">[Console ready. Listening for live telemetry...]</div>
           </div>
         </div>
-      </div>
+      </section>
     </main>
 
     <!-- Footer -->
@@ -189,6 +382,68 @@
       <span>Secured by SSH &middot; Transported by WebSockets</span>
     </footer>
   </div>
+
+  <!-- Native Confirmation Dialog -->
+  <dialog id="confirmDialog" class="modal-dialog" aria-labelledby="confirmTitle">
+    <form method="dialog" class="modal-card">
+      <div class="modal-header">
+        <h3 id="confirmTitle">Confirm Action</h3>
+      </div>
+      <p id="confirmMessage" class="modal-body-text"></p>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-sm" id="confirmCancelBtn">Cancel</button>
+        <button type="submit" class="btn btn-sm btn-danger" id="confirmOkBtn">Disconnect</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native Edit & Replay Dialog -->
+  <dialog id="replayDialog" class="modal-dialog modal-lg" aria-labelledby="replayDialogTitle">
+    <form id="replayForm" class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h3 id="replayDialogTitle">Edit &amp; Replay HTTP Request</h3>
+          <p class="modal-subtitle" id="replayTargetDisplay">Target: -</p>
+        </div>
+        <button type="button" class="btn btn-xs" id="replayCloseBtn" aria-label="Close dialog">&times;</button>
+      </div>
+      <div class="modal-form-body">
+        <div class="form-row-split">
+          <div class="form-field form-field-method">
+            <label for="replayMethodInput">Method</label>
+            <select id="replayMethodInput" class="input-control">
+              <option value="GET">GET</option>
+              <option value="POST">POST</option>
+              <option value="PUT">PUT</option>
+              <option value="PATCH">PATCH</option>
+              <option value="DELETE">DELETE</option>
+              <option value="HEAD">HEAD</option>
+              <option value="OPTIONS">OPTIONS</option>
+            </select>
+          </div>
+          <div class="form-field form-field-path">
+            <label for="replayPathInput">Path &amp; Query</label>
+            <input type="text" id="replayPathInput" class="input-control mono" placeholder="/api/endpoint?foo=bar" required>
+          </div>
+        </div>
+        <div class="form-field">
+          <label for="replayHeadersInput">Headers <span class="label-hint">(Key: Value per line)</span></label>
+          <textarea id="replayHeadersInput" class="input-control mono" rows="6" spellcheck="false"></textarea>
+        </div>
+        <div class="form-field">
+          <label for="replayBodyInput">Body</label>
+          <textarea id="replayBodyInput" class="input-control mono" rows="7" spellcheck="false" placeholder="Optional request payload"></textarea>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-sm" id="replayCancelBtn">Cancel</button>
+        <button type="submit" class="btn btn-sm btn-action" id="replaySendBtn">Send Replay</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Toast Container -->
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
 
   <script src="/assets/app.js"></script>
 </body>

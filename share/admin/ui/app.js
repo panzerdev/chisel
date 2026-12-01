@@ -3,40 +3,215 @@
   const elements = {
     modeBadge: document.getElementById('modeBadge'),
     connBadge: document.getElementById('connBadge'),
+    connBadgeText: document.getElementById('connBadgeText'),
     uptimeVal: document.getElementById('uptimeVal'),
     verVal: document.getElementById('verVal'),
+    clientInfoBanner: document.getElementById('clientInfoBanner'),
+    clientServerUrl: document.getElementById('clientServerUrl'),
+    clientLatency: document.getElementById('clientLatency'),
+    clientFingerprint: document.getElementById('clientFingerprint'),
+    clientRetryGroup: document.getElementById('clientRetryGroup'),
+    clientRetryInfo: document.getElementById('clientRetryInfo'),
     activeSessionsCount: document.getElementById('activeSessionsCount'),
     activeTunnelsCount: document.getElementById('activeTunnelsCount'),
     rateSentVal: document.getElementById('rateSentVal'),
     rateRecvVal: document.getElementById('rateRecvVal'),
     totalSentVal: document.getElementById('totalSentVal'),
     totalRecvVal: document.getElementById('totalRecvVal'),
+    sparkSent: document.getElementById('sparkSent'),
+    sparkRecv: document.getElementById('sparkRecv'),
+    tabTunnelsCount: document.getElementById('tabTunnelsCount'),
+    tabSessionsCount: document.getElementById('tabSessionsCount'),
+    tabInspectorCount: document.getElementById('tabInspectorCount'),
     tunnelsBody: document.getElementById('tunnelsBody'),
     sessionsBody: document.getElementById('sessionsBody'),
     tunnelBadgeCount: document.getElementById('tunnelBadgeCount'),
     sessionBadgeCount: document.getElementById('sessionBadgeCount'),
+    tunnelFilterInput: document.getElementById('tunnelFilterInput'),
+    sessionFilterInput: document.getElementById('sessionFilterInput'),
     sessionsTabBtn: document.getElementById('sessionsTabBtn'),
     reconnectBtn: document.getElementById('reconnectBtn'),
     clearLogsBtn: document.getElementById('clearLogsBtn'),
-    logsTerminal: document.getElementById('logsTerminal')
+    resumeScrollBtn: document.getElementById('resumeScrollBtn'),
+    logFilterInput: document.getElementById('logFilterInput'),
+    logsTerminal: document.getElementById('logsTerminal'),
+
+    // HTTP Inspector elements
+    reqSearchInput: document.getElementById('reqSearchInput'),
+    reqMethodFilter: document.getElementById('reqMethodFilter'),
+    toggleCaptureBtn: document.getElementById('toggleCaptureBtn'),
+    captureBtnLabel: document.getElementById('captureBtnLabel'),
+    refreshReqsBtn: document.getElementById('refreshReqsBtn'),
+    clearReqsBtn: document.getElementById('clearReqsBtn'),
+    requestsList: document.getElementById('requestsList'),
+    detailEmptyState: document.getElementById('detailEmptyState'),
+    detailContent: document.getElementById('detailContent'),
+    detailMethod: document.getElementById('detailMethod'),
+    detailPath: document.getElementById('detailPath'),
+    detailStatusCode: document.getElementById('detailStatusCode'),
+    detailReplayTag: document.getElementById('detailReplayTag'),
+    detailHost: document.getElementById('detailHost'),
+    detailTunnel: document.getElementById('detailTunnel'),
+    detailTarget: document.getElementById('detailTarget'),
+    detailDuration: document.getElementById('detailDuration'),
+    detailTime: document.getElementById('detailTime'),
+    replayBtn: document.getElementById('replayBtn'),
+    editReplayBtn: document.getElementById('editReplayBtn'),
+    reqSizeTag: document.getElementById('reqSizeTag'),
+    respSizeTag: document.getElementById('respSizeTag'),
+    reqHeadersTable: document.getElementById('reqHeadersTable'),
+    respHeadersTable: document.getElementById('respHeadersTable'),
+    reqBodyPre: document.getElementById('reqBodyPre'),
+    respBodyPre: document.getElementById('respBodyPre'),
+    reqTruncBadge: document.getElementById('reqTruncBadge'),
+    respTruncBadge: document.getElementById('respTruncBadge'),
+    reqBinBadge: document.getElementById('reqBinBadge'),
+    respBinBadge: document.getElementById('respBinBadge'),
+    reqPrettyBtn: document.getElementById('reqPrettyBtn'),
+    respPrettyBtn: document.getElementById('respPrettyBtn'),
+    copyReqBodyBtn: document.getElementById('copyReqBodyBtn'),
+    copyRespBodyBtn: document.getElementById('copyRespBodyBtn'),
+
+    // Dialogs & Toasts
+    confirmDialog: document.getElementById('confirmDialog'),
+    confirmTitle: document.getElementById('confirmTitle'),
+    confirmMessage: document.getElementById('confirmMessage'),
+    confirmCancelBtn: document.getElementById('confirmCancelBtn'),
+    confirmOkBtn: document.getElementById('confirmOkBtn'),
+
+    replayDialog: document.getElementById('replayDialog'),
+    replayForm: document.getElementById('replayForm'),
+    replayTargetDisplay: document.getElementById('replayTargetDisplay'),
+    replayCloseBtn: document.getElementById('replayCloseBtn'),
+    replayCancelBtn: document.getElementById('replayCancelBtn'),
+    replaySendBtn: document.getElementById('replaySendBtn'),
+    replayMethodInput: document.getElementById('replayMethodInput'),
+    replayPathInput: document.getElementById('replayPathInput'),
+    replayHeadersInput: document.getElementById('replayHeadersInput'),
+    replayBodyInput: document.getElementById('replayBodyInput'),
+
+    toastContainer: document.getElementById('toastContainer')
   };
 
   let currentMode = null;
+  let lastStatusData = null;
+  let activePanelId = 'panelTunnels';
+  let followLogs = true;
+
+  // Sparkline history (30 samples)
+  const sentHistory = new Array(30).fill(0);
+  const recvHistory = new Array(30).fill(0);
+
+  // HTTP Inspector state
+  let capturedList = [];
+  let captureEnabled = true;
+  let selectedExchange = null;
+  let reqPrettyMode = true;
+  let respPrettyMode = true;
+  let lastKnownCapturedCount = -1;
+
+  // Toast helper
+  function showToast(message, type) {
+    const toast = document.createElement('div');
+    toast.className = 'toast' + (type ? ` toast-${type}` : '');
+    toast.textContent = message;
+    elements.toastContainer.appendChild(toast);
+    setTimeout(() => {
+      toast.remove();
+    }, 3400);
+  }
+
+  // Native confirmation dialog helper
+  function askConfirm(title, message, okLabel) {
+    return new Promise((resolve) => {
+      elements.confirmTitle.textContent = title;
+      elements.confirmMessage.textContent = message;
+      elements.confirmOkBtn.textContent = okLabel || 'Confirm';
+
+      const cleanup = () => {
+        elements.confirmDialog.removeEventListener('close', onClose);
+        elements.confirmCancelBtn.removeEventListener('click', onCancel);
+      };
+      const onClose = () => {
+        cleanup();
+        resolve(elements.confirmDialog.returnValue === 'confirm');
+      };
+      const onCancel = () => {
+        elements.confirmDialog.close('cancel');
+      };
+
+      elements.confirmDialog.addEventListener('close', onClose);
+      elements.confirmCancelBtn.addEventListener('click', onCancel);
+      elements.confirmOkBtn.value = 'confirm';
+      elements.confirmDialog.showModal();
+    });
+  }
 
   // Tab switching
   document.querySelectorAll('.tab-btn').forEach(btn => {
     btn.addEventListener('click', () => {
-      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+      document.querySelectorAll('.tab-btn').forEach(b => {
+        b.classList.remove('active');
+        b.setAttribute('aria-selected', 'false');
+      });
       document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
 
       btn.classList.add('active');
+      btn.setAttribute('aria-selected', 'true');
       const target = btn.getAttribute('data-target');
+      activePanelId = target;
       const panel = document.getElementById(target);
       if (panel) panel.classList.add('active');
+
+      if (target === 'panelInspector') {
+        fetchRequests();
+      }
     });
   });
 
-  // Clear logs button
+  // Inspector Request/Response sub-tabs
+  document.querySelectorAll('.subtab-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const sub = btn.getAttribute('data-subtab');
+      setActiveSubtab(sub);
+    });
+  });
+
+  function setActiveSubtab(sub) {
+    document.querySelectorAll('.subtab-btn').forEach(b => {
+      const isMatch = b.getAttribute('data-subtab') === sub;
+      b.classList.toggle('active', isMatch);
+      b.setAttribute('aria-selected', isMatch ? 'true' : 'false');
+    });
+    document.getElementById('subpaneReq').classList.toggle('active', sub === 'req');
+    document.getElementById('subpaneResp').classList.toggle('active', sub === 'resp');
+  }
+
+  // Live filter listeners
+  elements.tunnelFilterInput.addEventListener('input', () => {
+    if (lastStatusData) renderTunnels(lastStatusData);
+  });
+  elements.sessionFilterInput.addEventListener('input', () => {
+    if (lastStatusData) renderSessions(lastStatusData);
+  });
+  elements.logFilterInput.addEventListener('input', applyLogFilter);
+  elements.reqSearchInput.addEventListener('input', renderRequestsList);
+  elements.reqMethodFilter.addEventListener('change', renderRequestsList);
+
+  // Logs auto-scroll handling
+  elements.logsTerminal.addEventListener('scroll', () => {
+    const el = elements.logsTerminal;
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 28;
+    followLogs = atBottom;
+    elements.resumeScrollBtn.style.display = atBottom ? 'none' : 'inline-flex';
+  });
+
+  elements.resumeScrollBtn.addEventListener('click', () => {
+    followLogs = true;
+    elements.logsTerminal.scrollTop = elements.logsTerminal.scrollHeight;
+    elements.resumeScrollBtn.style.display = 'none';
+  });
+
   elements.clearLogsBtn.addEventListener('click', () => {
     elements.logsTerminal.innerHTML = '';
   });
@@ -48,20 +223,23 @@
       const res = await fetch('/api/v1/reconnect', { method: 'POST' });
       if (res.ok) {
         appendLog('Manual reconnect triggered by operator');
+        showToast('Reconnect triggered', 'success');
       } else {
         const txt = await res.text();
         appendLog(`Reconnect failed: ${txt || res.statusText}`);
+        showToast(`Reconnect failed: ${txt || res.statusText}`, 'error');
       }
     } catch (e) {
       appendLog('Failed to trigger reconnect: ' + e);
+      showToast('Failed to trigger reconnect', 'error');
     } finally {
-      setTimeout(() => { elements.reconnectBtn.disabled = false; }, 2000);
+      setTimeout(() => { elements.reconnectBtn.disabled = false; }, 1800);
     }
   });
 
-  // Helpers
+  // Formatting Helpers
   function formatBytes(bytes) {
-    if (bytes === 0) return '0 B';
+    if (!bytes || bytes === 0) return '0 B';
     const k = 1024;
     const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
     const i = Math.floor(Math.log(bytes) / Math.log(k));
@@ -69,6 +247,7 @@
   }
 
   function formatDuration(sec) {
+    if (!sec || sec < 0) sec = 0;
     if (sec < 60) return sec + 's';
     const m = Math.floor(sec / 60);
     const s = sec % 60;
@@ -78,17 +257,89 @@
     return `${h}h ${remM}m`;
   }
 
+  function escapeHtml(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function renderSparkline(svgEl, values, strokeColor, fillColor) {
+    const max = Math.max(...values, 1);
+    const w = 100;
+    const h = 32;
+    const step = w / (values.length - 1);
+    const pts = values.map((v, idx) => {
+      const x = (idx * step).toFixed(1);
+      const y = (h - 2 - (v / max) * (h - 6)).toFixed(1);
+      return `${x},${y}`;
+    });
+    const linePath = 'M' + pts.join(' L');
+    const areaPath = `${linePath} L${w},${h} L0,${h} Z`;
+    svgEl.innerHTML =
+      `<path d="${areaPath}" fill="${fillColor}" />` +
+      `<path d="${linePath}" fill="none" stroke="${strokeColor}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />`;
+  }
+
+  // Logs rendering
   function appendLog(msg) {
     const entry = document.createElement('div');
-    entry.className = 'log-entry';
-    if (/^\[\d{2}:\d{2}:\d{2}\]/.test(msg)) {
-      entry.textContent = msg;
+    let lineText = msg;
+    let tsPart = '';
+    let bodyPart = msg;
+
+    const match = /^(\[\d{2}:\d{2}:\d{2}\])\s*(.*)$/.exec(msg);
+    if (match) {
+      tsPart = match[1];
+      bodyPart = match[2];
     } else {
       const time = new Date().toTimeString().split(' ')[0];
-      entry.textContent = `[${time}] ${msg}`;
+      tsPart = `[${time}]`;
+      lineText = `${tsPart} ${msg}`;
     }
+
+    const lower = bodyPart.toLowerCase();
+    let cls = 'log-entry';
+    if (lower.includes('error') || lower.includes('failed') || lower.includes('denied') || lower.includes('panic')) {
+      cls += ' log-err';
+    } else if (lower.includes('warn') || lower.includes('timeout') || lower.includes('retry') || lower.includes('reconnect')) {
+      cls += ' log-warn';
+    } else if (lower.includes('connected') || lower.includes('opened') || lower.includes('listening')) {
+      cls += ' log-ok';
+    }
+
+    entry.className = cls;
+    entry.dataset.raw = lineText.toLowerCase();
+
+    const tsSpan = document.createElement('span');
+    tsSpan.className = 'log-ts';
+    tsSpan.textContent = tsPart;
+    entry.appendChild(tsSpan);
+    entry.appendChild(document.createTextNode(bodyPart));
+
+    const q = elements.logFilterInput.value.trim().toLowerCase();
+    if (q && !entry.dataset.raw.includes(q)) {
+      entry.classList.add('hidden-log');
+    }
+
     elements.logsTerminal.appendChild(entry);
-    elements.logsTerminal.scrollTop = elements.logsTerminal.scrollHeight;
+    while (elements.logsTerminal.children.length > 300) {
+      elements.logsTerminal.removeChild(elements.logsTerminal.firstChild);
+    }
+    if (followLogs) {
+      elements.logsTerminal.scrollTop = elements.logsTerminal.scrollHeight;
+    }
+  }
+
+  function applyLogFilter() {
+    const q = elements.logFilterInput.value.trim().toLowerCase();
+    elements.logsTerminal.querySelectorAll('.log-entry').forEach(el => {
+      const text = (el.dataset.raw || el.textContent || '').toLowerCase();
+      el.classList.toggle('hidden-log', Boolean(q && !text.includes(q)));
+    });
   }
 
   // Fetch full system status
@@ -97,37 +348,38 @@
       const res = await fetch('/api/v1/status');
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const data = await res.json();
+      lastStatusData = data;
       renderStatus(data);
     } catch (err) {
-      elements.connBadge.textContent = 'OFFLINE';
+      elements.connBadgeText.textContent = 'OFFLINE';
       elements.connBadge.className = 'badge badge-status disconnected';
     }
   }
 
   function renderStatus(data) {
-    // Mode adaptation
     if (currentMode !== data.mode) {
       currentMode = data.mode;
       elements.modeBadge.textContent = 'MODE: ' + data.mode.toUpperCase();
       if (data.mode === 'client') {
         elements.sessionsTabBtn.style.display = 'none';
         elements.reconnectBtn.style.display = 'inline-flex';
+        elements.clientInfoBanner.style.display = 'grid';
       } else {
         elements.sessionsTabBtn.style.display = 'inline-flex';
         elements.reconnectBtn.style.display = 'none';
+        elements.clientInfoBanner.style.display = 'none';
       }
     }
 
     elements.uptimeVal.textContent = formatDuration(data.uptimeSeconds);
-    elements.verVal.textContent = data.version;
+    elements.verVal.textContent = data.version || '-';
 
-    // Connection badge
     if (data.mode === 'server') {
-      elements.connBadge.textContent = 'LISTENING';
+      elements.connBadgeText.textContent = 'LISTENING';
       elements.connBadge.className = 'badge badge-status';
     } else if (data.client) {
       const state = (data.client.connectionState || 'unknown').toUpperCase();
-      elements.connBadge.textContent = state;
+      elements.connBadgeText.textContent = state;
       if (state === 'CONNECTED') {
         elements.connBadge.className = 'badge badge-status';
       } else if (state === 'CONNECTING') {
@@ -135,9 +387,20 @@
       } else {
         elements.connBadge.className = 'badge badge-status disconnected';
       }
+
+      elements.clientServerUrl.textContent = data.client.serverUrl || '-';
+      elements.clientLatency.textContent = data.client.latency || '-';
+      elements.clientFingerprint.textContent = data.client.fingerprint || 'Disabled';
+      if (data.client.retryAttempt > 0 && state !== 'CONNECTED') {
+        elements.clientRetryGroup.style.display = 'flex';
+        const nextSec = Math.round((data.client.nextRetryIn || 0) / 1e9);
+        elements.clientRetryInfo.textContent = `#${data.client.retryAttempt} (next in ${nextSec}s)`;
+      } else {
+        elements.clientRetryGroup.style.display = 'none';
+      }
     }
 
-    // Counters
+    // Counters & Sparklines
     elements.activeSessionsCount.textContent = data.activeSessions || 0;
     elements.activeTunnelsCount.textContent = data.activeTunnels || 0;
     elements.rateSentVal.textContent = formatBytes(data.rateSentSec) + '/s';
@@ -145,10 +408,25 @@
     elements.totalSentVal.textContent = formatBytes(data.totalBytesSent);
     elements.totalRecvVal.textContent = formatBytes(data.totalBytesRecv);
 
-    // Tunnels Render
-    renderTunnels(data);
+    sentHistory.push(data.rateSentSec || 0);
+    if (sentHistory.length > 30) sentHistory.shift();
+    recvHistory.push(data.rateRecvSec || 0);
+    if (recvHistory.length > 30) recvHistory.shift();
 
-    // Sessions Render
+    renderSparkline(elements.sparkSent, sentHistory, '#10b981', 'rgba(16, 185, 129, 0.16)');
+    renderSparkline(elements.sparkRecv, recvHistory, '#818cf8', 'rgba(99, 102, 241, 0.16)');
+
+    const reqCount = data.capturedRequests || 0;
+    elements.tabInspectorCount.textContent = reqCount;
+
+    if (activePanelId === 'panelInspector' || reqCount !== lastKnownCapturedCount) {
+      lastKnownCapturedCount = reqCount;
+      if (activePanelId === 'panelInspector') {
+        fetchRequests();
+      }
+    }
+
+    renderTunnels(data);
     renderSessions(data);
   }
 
@@ -160,27 +438,40 @@
       tunnels = data.client.tunnels || [];
     }
 
+    elements.tabTunnelsCount.textContent = tunnels.length;
     elements.tunnelBadgeCount.textContent = `${tunnels.length} Active`;
 
-    if (tunnels.length === 0) {
-      elements.tunnelsBody.innerHTML = '<tr><td colspan="7" class="empty-state">No active tunnels configured</td></tr>';
+    const query = elements.tunnelFilterInput.value.trim().toLowerCase();
+    const filtered = query
+      ? tunnels.filter(t =>
+          (t.type || '').toLowerCase().includes(query) ||
+          (t.user || '').toLowerCase().includes(query) ||
+          (t.local || '').toLowerCase().includes(query) ||
+          (t.remote || '').toLowerCase().includes(query) ||
+          (t.protocol || '').toLowerCase().includes(query)
+        )
+      : tunnels;
+
+    if (filtered.length === 0) {
+      const msg = tunnels.length === 0 ? 'No active tunnels configured' : 'No matching tunnels found';
+      elements.tunnelsBody.innerHTML = `<tr><td colspan="7" class="empty-state">${msg}</td></tr>`;
       return;
     }
 
-    elements.tunnelsBody.innerHTML = tunnels.map(t => {
+    elements.tunnelsBody.innerHTML = filtered.map(t => {
       let typeClass = 'type-forward';
       if (t.type === 'reverse') typeClass = 'type-reverse';
       if (t.type === 'socks') typeClass = 'type-socks';
 
       return `
         <tr>
-          <td><span class="type-pill ${typeClass}">${t.type}</span></td>
+          <td><span class="type-pill ${typeClass}">${escapeHtml(t.type)}</span></td>
           <td><span>${escapeHtml(t.user || '-')}</span></td>
-          <td><span class="mono">${(t.protocol || 'tcp').toUpperCase()}</span></td>
+          <td><span class="mono">${escapeHtml((t.protocol || 'tcp').toUpperCase())}</span></td>
           <td><strong class="mono">${escapeHtml(t.local || '-')}</strong></td>
           <td><span class="mono">${escapeHtml(t.remote || '-')}</span></td>
-          <td><span class="mono">${t.activeConns || 0}</span></td>
-          <td><span class="mono">${formatBytes(t.bytesSent)} / ${formatBytes(t.bytesRecv)}</span></td>
+          <td><span class="mono tabular">${t.activeConns || 0}</span></td>
+          <td><span class="mono tabular">${formatBytes(t.bytesSent)} / ${formatBytes(t.bytesRecv)}</span></td>
         </tr>
       `;
     }).join('');
@@ -189,26 +480,38 @@
   function renderSessions(data) {
     if (data.mode !== 'server' || !data.server) return;
     const sessions = (data.server.sessions || []).slice().sort((a, b) => a.id - b.id);
+    elements.tabSessionsCount.textContent = sessions.length;
     elements.sessionBadgeCount.textContent = `${sessions.length} Connected`;
 
-    if (sessions.length === 0) {
-      elements.sessionsBody.innerHTML = '<tr><td colspan="7" class="empty-state">No active client sessions</td></tr>';
+    const query = elements.sessionFilterInput.value.trim().toLowerCase();
+    const filtered = query
+      ? sessions.filter(s =>
+          String(s.id).includes(query) ||
+          (s.remoteAddr || '').toLowerCase().includes(query) ||
+          (s.user || '').toLowerCase().includes(query) ||
+          (s.remotes || []).join(' ').toLowerCase().includes(query)
+        )
+      : sessions;
+
+    if (filtered.length === 0) {
+      const msg = sessions.length === 0 ? 'No active client sessions' : 'No matching sessions found';
+      elements.sessionsBody.innerHTML = `<tr><td colspan="7" class="empty-state">${msg}</td></tr>`;
       return;
     }
 
-    elements.sessionsBody.innerHTML = sessions.map(s => {
+    elements.sessionsBody.innerHTML = filtered.map(s => {
       const dur = formatDuration(Math.floor((Date.now() - new Date(s.connectedAt).getTime()) / 1000));
       const remotesStr = (s.remotes && s.remotes.length) ? s.remotes.join(', ') : '-';
       return `
         <tr>
-          <td><span class="mono">#${s.id}</span></td>
+          <td><span class="mono tabular">#${s.id}</span></td>
           <td><strong class="mono">${escapeHtml(s.remoteAddr)}</strong></td>
           <td><span>${escapeHtml(s.user || '-')}</span></td>
-          <td><span>${dur}</span></td>
+          <td><span class="tabular">${dur}</span></td>
           <td><span class="mono">${escapeHtml(remotesStr)}</span></td>
-          <td><span class="mono">${formatBytes(s.bytesSent)} / ${formatBytes(s.bytesRecv)}</span></td>
+          <td><span class="mono tabular">${formatBytes(s.bytesSent)} / ${formatBytes(s.bytesRecv)}</span></td>
           <td>
-            <button class="btn btn-danger btn-sm" onclick="window.disconnectSession(${s.id})">
+            <button class="btn btn-danger btn-sm" type="button" onclick="window.disconnectSession(${s.id})">
               Disconnect
             </button>
           </td>
@@ -218,24 +521,366 @@
   }
 
   window.disconnectSession = async function (id) {
-    if (!confirm(`Are you sure you want to disconnect session #${id}?`)) return;
+    const ok = await askConfirm(
+      `Disconnect Session #${id}`,
+      `This will immediately close session #${id} and tear down all active tunnels attached to it.`,
+      'Disconnect'
+    );
+    if (!ok) return;
+
     try {
       const res = await fetch(`/api/v1/sessions/${id}`, { method: 'DELETE' });
       if (res.ok) {
         appendLog(`Disconnected session #${id}`);
+        showToast(`Session #${id} disconnected`, 'success');
         fetchStatus();
       } else {
         const txt = await res.text();
-        alert(`Failed to disconnect: ${txt || res.statusText}`);
+        showToast(`Failed to disconnect: ${txt || res.statusText}`, 'error');
       }
     } catch (e) {
-      alert('Failed to disconnect: ' + e);
+      showToast('Failed to disconnect: ' + e, 'error');
     }
   };
 
-  function escapeHtml(str) {
-    if (!str) return '';
-    return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  // ---------------- HTTP Inspector & Replay ----------------
+
+  async function fetchRequests() {
+    try {
+      const res = await fetch('/api/v1/requests');
+      if (!res.ok) return;
+      const data = await res.json();
+      captureEnabled = Boolean(data.capturing);
+      capturedList = data.requests || [];
+      updateCaptureButton();
+      elements.tabInspectorCount.textContent = capturedList.length;
+      renderRequestsList();
+    } catch (_) {
+      // ignore transient poll errors
+    }
+  }
+
+  function updateCaptureButton() {
+    elements.toggleCaptureBtn.classList.toggle('active', captureEnabled);
+    elements.captureBtnLabel.textContent = captureEnabled ? 'Capturing' : 'Paused';
+  }
+
+  elements.toggleCaptureBtn.addEventListener('click', async () => {
+    try {
+      const next = !captureEnabled;
+      const res = await fetch('/api/v1/requests/capture', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: next })
+      });
+      if (res.ok) {
+        captureEnabled = next;
+        updateCaptureButton();
+        showToast(next ? 'HTTP capture resumed' : 'HTTP capture paused', 'success');
+      }
+    } catch (e) {
+      showToast('Failed to toggle capture', 'error');
+    }
+  });
+
+  elements.refreshReqsBtn.addEventListener('click', fetchRequests);
+
+  elements.clearReqsBtn.addEventListener('click', async () => {
+    try {
+      const res = await fetch('/api/v1/requests', { method: 'DELETE' });
+      if (res.ok) {
+        capturedList = [];
+        selectedExchange = null;
+        elements.tabInspectorCount.textContent = '0';
+        renderRequestsList();
+        elements.detailContent.style.display = 'none';
+        elements.detailEmptyState.style.display = 'flex';
+        showToast('Captured requests cleared', 'success');
+      }
+    } catch (e) {
+      showToast('Failed to clear requests', 'error');
+    }
+  });
+
+  function statusClass(code) {
+    if (code >= 200 && code < 300) return 'status-2xx';
+    if (code >= 300 && code < 400) return 'status-3xx';
+    if (code >= 400 && code < 500) return 'status-4xx';
+    return 'status-5xx';
+  }
+
+  function renderRequestsList() {
+    const q = elements.reqSearchInput.value.trim().toLowerCase();
+    const methodFilter = elements.reqMethodFilter.value;
+
+    const filtered = capturedList.filter(item => {
+      if (methodFilter && item.method !== methodFilter) return false;
+      if (!q) return true;
+      return (
+        (item.path || '').toLowerCase().includes(q) ||
+        (item.host || '').toLowerCase().includes(q) ||
+        (item.tunnel || '').toLowerCase().includes(q) ||
+        String(item.statusCode).includes(q)
+      );
+    });
+
+    if (filtered.length === 0) {
+      elements.requestsList.innerHTML = `
+        <div class="inspector-empty-list">
+          <strong>${capturedList.length === 0 ? 'No HTTP requests captured yet' : 'No matching requests'}</strong>
+          <p>${capturedList.length === 0
+            ? 'Send plaintext HTTP/1.1 traffic through any active TCP tunnel to inspect headers, payloads, and replay requests.'
+            : 'Try clearing the search query or method filter.'}</p>
+        </div>
+      `;
+      return;
+    }
+
+    const selectedId = selectedExchange ? selectedExchange.id : null;
+    elements.requestsList.innerHTML = filtered.map(item => {
+      const ts = new Date(item.timestamp).toLocaleTimeString();
+      const replayChip = item.replayedFrom ? `<span class="replay-tag">REPLAY #${item.replayedFrom}</span>` : '';
+      const isSelected = item.id === selectedId ? ' selected' : '';
+      return `
+        <button type="button" class="req-item${isSelected}" data-req-id="${item.id}" role="option" aria-selected="${item.id === selectedId}">
+          <div class="req-item-top">
+            <div class="req-item-left">
+              <span class="method-pill method-${escapeHtml(item.method)}">${escapeHtml(item.method)}</span>
+              <span class="req-item-path" title="${escapeHtml(item.path)}">${escapeHtml(item.path)}</span>
+            </div>
+            <span class="status-pill tabular ${statusClass(item.statusCode)}">${item.statusCode}</span>
+          </div>
+          <div class="req-item-meta">
+            <span class="req-item-host">${escapeHtml(item.host || item.tunnel)} &middot; ${escapeHtml(item.direction)}</span>
+            <span class="tabular">${replayChip} ${item.durationMs}ms &middot; ${ts}</span>
+          </div>
+        </button>
+      `;
+    }).join('');
+
+    elements.requestsList.querySelectorAll('.req-item').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const id = Number(btn.getAttribute('data-req-id'));
+        selectExchangeById(id);
+      });
+    });
+  }
+
+  async function selectExchangeById(id) {
+    try {
+      const res = await fetch(`/api/v1/requests/${id}`);
+      if (!res.ok) {
+        showToast('Request no longer in buffer', 'error');
+        return;
+      }
+      const ex = await res.json();
+      displayExchange(ex);
+      renderRequestsList();
+    } catch (e) {
+      showToast('Failed to load request details', 'error');
+    }
+  }
+
+  function tryPrettyJSON(text) {
+    if (!text) return null;
+    const trimmed = text.trim();
+    if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return null;
+    try {
+      return JSON.stringify(JSON.parse(trimmed), null, 2);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function renderHeadersTable(container, headers) {
+    const entries = Object.entries(headers || {}).sort((a, b) => a[0].localeCompare(b[0]));
+    if (entries.length === 0) {
+      container.innerHTML = '<div class="kv-empty">No headers</div>';
+      return;
+    }
+    const rows = [];
+    for (const [k, vals] of entries) {
+      const valStr = Array.isArray(vals) ? vals.join(', ') : String(vals);
+      rows.push(`<tr><td class="kv-key">${escapeHtml(k)}</td><td class="kv-val">${escapeHtml(valStr)}</td></tr>`);
+    }
+    container.innerHTML = `<table class="kv-table"><tbody>${rows.join('')}</tbody></table>`;
+  }
+
+  function updateBodyView(preEl, prettyBtn, rawText, isBinary, isPretty) {
+    if (!rawText) {
+      preEl.textContent = '';
+      prettyBtn.style.display = 'none';
+      return;
+    }
+    const formatted = !isBinary ? tryPrettyJSON(rawText) : null;
+    if (formatted) {
+      prettyBtn.style.display = 'inline-flex';
+      prettyBtn.textContent = isPretty ? 'Raw' : 'Pretty JSON';
+      preEl.textContent = isPretty ? formatted : rawText;
+    } else {
+      prettyBtn.style.display = 'none';
+      preEl.textContent = rawText;
+    }
+  }
+
+  function displayExchange(ex) {
+    selectedExchange = ex;
+    elements.detailEmptyState.style.display = 'none';
+    elements.detailContent.style.display = 'flex';
+
+    elements.detailMethod.textContent = ex.method;
+    elements.detailMethod.className = `method-pill method-${ex.method}`;
+    elements.detailPath.textContent = ex.path || '/';
+    elements.detailStatusCode.textContent = ex.statusCode;
+    elements.detailStatusCode.className = `status-pill tabular ${statusClass(ex.statusCode)}`;
+
+    if (ex.replayedFrom) {
+      elements.detailReplayTag.style.display = 'inline-block';
+      elements.detailReplayTag.textContent = `REPLAY #${ex.replayedFrom}`;
+    } else {
+      elements.detailReplayTag.style.display = 'none';
+    }
+
+    elements.detailHost.textContent = ex.host || '-';
+    elements.detailTunnel.textContent = `${ex.tunnel || '-'} (${ex.direction || '-'})`;
+    elements.detailTarget.textContent = ex.targetAddr || '-';
+    elements.detailDuration.textContent = `${ex.durationMs} ms`;
+    elements.detailTime.textContent = new Date(ex.timestamp).toLocaleTimeString();
+
+    elements.reqSizeTag.textContent = formatBytes(ex.reqBodySize);
+    elements.respSizeTag.textContent = formatBytes(ex.respBodySize);
+
+    renderHeadersTable(elements.reqHeadersTable, ex.reqHeaders);
+    renderHeadersTable(elements.respHeadersTable, ex.respHeaders);
+
+    elements.reqTruncBadge.style.display = ex.reqTruncated ? 'inline-block' : 'none';
+    elements.respTruncBadge.style.display = ex.respTruncated ? 'inline-block' : 'none';
+    elements.reqBinBadge.style.display = ex.reqBinary ? 'inline-block' : 'none';
+    elements.respBinBadge.style.display = ex.respBinary ? 'inline-block' : 'none';
+
+    reqPrettyMode = true;
+    respPrettyMode = true;
+    updateBodyView(elements.reqBodyPre, elements.reqPrettyBtn, ex.reqBody, ex.reqBinary, reqPrettyMode);
+    updateBodyView(elements.respBodyPre, elements.respPrettyBtn, ex.respBody, ex.respBinary, respPrettyMode);
+  }
+
+  elements.reqPrettyBtn.addEventListener('click', () => {
+    if (!selectedExchange) return;
+    reqPrettyMode = !reqPrettyMode;
+    updateBodyView(elements.reqBodyPre, elements.reqPrettyBtn, selectedExchange.reqBody, selectedExchange.reqBinary, reqPrettyMode);
+  });
+
+  elements.respPrettyBtn.addEventListener('click', () => {
+    if (!selectedExchange) return;
+    respPrettyMode = !respPrettyMode;
+    updateBodyView(elements.respBodyPre, elements.respPrettyBtn, selectedExchange.respBody, selectedExchange.respBinary, respPrettyMode);
+  });
+
+  async function copyText(text, label) {
+    try {
+      await navigator.clipboard.writeText(text || '');
+      showToast(`${label} copied`, 'success');
+    } catch (_) {
+      showToast('Clipboard permission denied', 'error');
+    }
+  }
+
+  elements.copyReqBodyBtn.addEventListener('click', () => {
+    copyText(elements.reqBodyPre.textContent, 'Request body');
+  });
+
+  elements.copyRespBodyBtn.addEventListener('click', () => {
+    copyText(elements.respBodyPre.textContent, 'Response body');
+  });
+
+  // One-click instant Replay
+  elements.replayBtn.addEventListener('click', async () => {
+    if (!selectedExchange) return;
+    await executeReplay(selectedExchange.id, null);
+  });
+
+  // Edit & Replay modal
+  elements.editReplayBtn.addEventListener('click', () => {
+    if (!selectedExchange) return;
+    elements.replayTargetDisplay.textContent = `Target: http://${selectedExchange.targetAddr || '-'}`;
+    elements.replayMethodInput.value = selectedExchange.method || 'GET';
+    elements.replayPathInput.value = selectedExchange.path || '/';
+
+    const hdrLines = [];
+    if (selectedExchange.host) {
+      hdrLines.push(`Host: ${selectedExchange.host}`);
+    }
+    const entries = Object.entries(selectedExchange.reqHeaders || {}).sort((a, b) => a[0].localeCompare(b[0]));
+    for (const [k, vals] of entries) {
+      if (k.toLowerCase() === 'host' || k.toLowerCase() === 'content-length') continue;
+      for (const v of (vals || [])) {
+        hdrLines.push(`${k}: ${v}`);
+      }
+    }
+    elements.replayHeadersInput.value = hdrLines.join('\n');
+    elements.replayBodyInput.value = selectedExchange.reqBinary ? '' : (selectedExchange.reqBody || '');
+    elements.replayDialog.showModal();
+  });
+
+  elements.replayCloseBtn.addEventListener('click', () => elements.replayDialog.close());
+  elements.replayCancelBtn.addEventListener('click', () => elements.replayDialog.close());
+
+  elements.replayForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!selectedExchange) return;
+
+    const headersObj = {};
+    const lines = elements.replayHeadersInput.value.split(/\r?\n/);
+    for (const line of lines) {
+      const idx = line.indexOf(':');
+      if (idx <= 0) continue;
+      const key = line.slice(0, idx).trim();
+      const val = line.slice(idx + 1).trim();
+      if (!key) continue;
+      if (!headersObj[key]) headersObj[key] = [];
+      headersObj[key].push(val);
+    }
+
+    const opts = {
+      method: elements.replayMethodInput.value,
+      path: elements.replayPathInput.value.trim(),
+      headers: headersObj,
+      body: elements.replayBodyInput.value
+    };
+
+    const ok = await executeReplay(selectedExchange.id, opts);
+    if (ok) {
+      elements.replayDialog.close();
+    }
+  });
+
+  async function executeReplay(id, opts) {
+    try {
+      elements.replayBtn.disabled = true;
+      elements.replaySendBtn.disabled = true;
+      const res = await fetch(`/api/v1/requests/${id}/replay`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: opts ? JSON.stringify(opts) : '{}'
+      });
+      if (!res.ok) {
+        const msg = await res.text();
+        showToast(msg || `Replay failed (${res.status})`, 'error');
+        return false;
+      }
+      const replayed = await res.json();
+      showToast(`Replayed ${replayed.method} ${replayed.path} -> ${replayed.statusCode} (${replayed.durationMs}ms)`, 'success');
+      displayExchange(replayed);
+      setActiveSubtab('resp');
+      await fetchRequests();
+      return true;
+    } catch (err) {
+      showToast('Replay error: ' + err, 'error');
+      return false;
+    } finally {
+      elements.replayBtn.disabled = false;
+      elements.replaySendBtn.disabled = false;
+    }
   }
 
   // SSE for live logs
