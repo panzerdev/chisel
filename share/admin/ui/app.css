@@ -656,14 +656,17 @@ body {
 .inspector-split {
   display: grid;
   grid-template-columns: minmax(300px, 37%) 1fr;
-  min-height: 540px;
-  max-height: 680px;
+  height: clamp(400px, calc(100vh - 340px), 700px);
+  height: clamp(400px, calc(100dvh - 340px), 700px);
+  overflow: hidden;
 }
 
 .inspector-list-pane {
   border-right: 1px solid var(--border-subtle);
   background: rgba(7, 10, 19, 0.45);
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .inspector-list {
@@ -794,7 +797,9 @@ body {
 
 /* Detail Pane */
 .inspector-detail-pane {
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
 }
@@ -1014,6 +1019,7 @@ body {
   color: #e2e8f0;
   max-height: 280px;
   overflow: auto;
+  overscroll-behavior: contain;
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -1032,6 +1038,7 @@ body {
   padding: 14px 18px;
   height: 440px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 5px;
@@ -1218,13 +1225,15 @@ body {
 @media (max-width: 960px) {
   .inspector-split {
     grid-template-columns: 1fr;
-    max-height: none;
+    height: auto;
+    overflow: visible;
   }
 
   .inspector-list-pane {
     border-right: none;
     border-bottom: 1px solid var(--border-subtle);
     max-height: 280px;
+    overscroll-behavior: contain;
   }
 }
 

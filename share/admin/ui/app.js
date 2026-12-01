@@ -109,6 +109,7 @@
   let reqPrettyMode = true;
   let respPrettyMode = true;
   let lastKnownCapturedCount = -1;
+  let lastRenderedListKey = null;
 
   // Toast helper
   function showToast(message, type) {
@@ -624,6 +625,18 @@
       );
     });
 
+    const selectedId = selectedExchange ? selectedExchange.id : null;
+    const renderKey = [
+      capturedList.length,
+      selectedId,
+      filtered.map(item => `${item.id}:${item.statusCode}:${item.durationMs}`).join(',')
+    ].join('|');
+
+    if (renderKey === lastRenderedListKey) {
+      return;
+    }
+    lastRenderedListKey = renderKey;
+
     if (filtered.length === 0) {
       elements.requestsList.innerHTML = `
         <div class="inspector-empty-list">
@@ -636,7 +649,9 @@
       return;
     }
 
-    const selectedId = selectedExchange ? selectedExchange.id : null;
+    const listPane = elements.requestsList.parentElement;
+    const prevScrollTop = listPane ? listPane.scrollTop : 0;
+
     elements.requestsList.innerHTML = filtered.map(item => {
       const ts = new Date(item.timestamp).toLocaleTimeString();
       const replayChip = item.replayedFrom ? `<span class="replay-tag">REPLAY #${item.replayedFrom}</span>` : '';
@@ -664,6 +679,10 @@
         selectExchangeById(id);
       });
     });
+
+    if (listPane && prevScrollTop > 0) {
+      listPane.scrollTop = prevScrollTop;
+    }
   }
 
   async function selectExchangeById(id) {
