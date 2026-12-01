@@ -652,6 +652,26 @@ body {
 .type-reverse { background: rgba(168, 85, 247, 0.16); color: #c084fc; }
 .type-socks { background: rgba(16, 185, 129, 0.15); color: #34d399; }
 
+.user-pill {
+  display: inline-block;
+  padding: 3px 8px;
+  border-radius: 4px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  background: rgba(99, 102, 241, 0.16);
+  color: #a5b4fc;
+}
+
+.user-pill-sm {
+  padding: 1px 6px;
+  font-size: 0.67rem;
+}
+
+.user-empty {
+  color: var(--text-muted);
+}
+
 /* HTTP Inspector Split Pane */
 .inspector-split {
   display: grid;

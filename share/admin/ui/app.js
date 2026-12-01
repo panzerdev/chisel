@@ -269,6 +269,13 @@
       .replace(/'/g, '&#39;');
   }
 
+  function renderUserPill(user, small) {
+    if (!user || user === '-') {
+      return '<span class="user-empty">-</span>';
+    }
+    return `<span class="user-pill${small ? ' user-pill-sm' : ''}">${escapeHtml(user)}</span>`;
+  }
+
   function renderSparkline(svgEl, values, strokeColor, fillColor) {
     const max = Math.max(...values, 1);
     const w = 100;
@@ -468,7 +475,7 @@
       return `
         <tr>
           <td><span class="type-pill ${typeClass}">${escapeHtml(t.type)}</span></td>
-          <td><span>${escapeHtml(t.user || '-')}</span></td>
+          <td>${renderUserPill(t.user)}</td>
           <td><span class="mono">${escapeHtml((t.protocol || 'tcp').toUpperCase())}</span></td>
           <td><strong class="mono">${escapeHtml(t.local || '-')}</strong></td>
           <td><span class="mono">${escapeHtml(t.remote || '-')}</span></td>
@@ -508,7 +515,7 @@
         <tr>
           <td><span class="mono tabular">#${s.id}</span></td>
           <td><strong class="mono">${escapeHtml(s.remoteAddr)}</strong></td>
-          <td><span>${escapeHtml(s.user || '-')}</span></td>
+          <td>${renderUserPill(s.user)}</td>
           <td><span class="tabular">${dur}</span></td>
           <td><span class="mono">${escapeHtml(remotesStr)}</span></td>
           <td><span class="mono tabular">${formatBytes(s.bytesSent)} / ${formatBytes(s.bytesRecv)}</span></td>
@@ -668,7 +675,7 @@
             <span class="status-pill tabular ${statusClass(item.statusCode)}">${item.statusCode}</span>
           </div>
           <div class="req-item-meta">
-            <span class="req-item-host">${item.user ? `${escapeHtml(item.user)} &middot; ` : ''}${escapeHtml(item.host || item.tunnel)} &middot; ${escapeHtml(item.direction)}</span>
+            <span class="req-item-host">${item.user ? `${renderUserPill(item.user, true)} ` : ''}${escapeHtml(item.host || item.tunnel)} &middot; ${escapeHtml(item.direction)}</span>
             <span class="tabular">${replayChip} ${item.durationMs}ms &middot; ${ts}</span>
           </div>
         </button>
@@ -762,7 +769,13 @@
       elements.detailReplayTag.style.display = 'none';
     }
 
-    elements.detailUser.textContent = ex.user || '-';
+    if (ex.user && ex.user !== '-') {
+      elements.detailUser.textContent = ex.user;
+      elements.detailUser.className = 'user-pill user-pill-sm';
+    } else {
+      elements.detailUser.textContent = '-';
+      elements.detailUser.className = 'mono';
+    }
     elements.detailHost.textContent = ex.host || '-';
     elements.detailTunnel.textContent = `${ex.tunnel || '-'} (${ex.direction || '-'})`;
     elements.detailTarget.textContent = ex.targetAddr || '-';
