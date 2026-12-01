@@ -67,6 +67,7 @@ func (t *Tunnel) handleSSHChannel(ctx context.Context, ch ssh.NewChannel) {
 		c, err := d.DialContext(ctx, "tcp", hostPort)
 		if err != nil {
 			t.Debugf("Failed to dial %s: %s", hostPort, err)
+			t.handleStreamError("outbound", hostPort, hostPort, nil, err)
 			ch.Reject(ssh.ConnectionFailed, err.Error())
 			return
 		}

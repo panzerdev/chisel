@@ -41,6 +41,8 @@
     reqMethodFilter: document.getElementById('reqMethodFilter'),
     toggleCaptureBtn: document.getElementById('toggleCaptureBtn'),
     captureBtnLabel: document.getElementById('captureBtnLabel'),
+    toggleFallbackBtn: document.getElementById('toggleFallbackBtn'),
+    fallbackBtnLabel: document.getElementById('fallbackBtnLabel'),
     refreshReqsBtn: document.getElementById('refreshReqsBtn'),
     clearReqsBtn: document.getElementById('clearReqsBtn'),
     requestsList: document.getElementById('requestsList'),
@@ -56,6 +58,9 @@
     detailTarget: document.getElementById('detailTarget'),
     detailDuration: document.getElementById('detailDuration'),
     detailTime: document.getElementById('detailTime'),
+    detailErrorBanner: document.getElementById('detailErrorBanner'),
+    detailErrorTitle: document.getElementById('detailErrorTitle'),
+    detailErrorMsg: document.getElementById('detailErrorMsg'),
     replayBtn: document.getElementById('replayBtn'),
     editReplayBtn: document.getElementById('editReplayBtn'),
     reqSizeTag: document.getElementById('reqSizeTag'),
@@ -106,6 +111,8 @@
   // HTTP Inspector state
   let capturedList = [];
   let captureEnabled = true;
+  let fallbackEnabled = true;
+  let cachedResponsesCount = 0;
   let selectedExchange = null;
   let reqPrettyMode = true;
   let respPrettyMode = true;
@@ -560,8 +567,11 @@
       if (!res.ok) return;
       const data = await res.json();
       captureEnabled = Boolean(data.capturing);
+      fallbackEnabled = Boolean(data.fallbackEnabled);
+      cachedResponsesCount = data.cachedResponses || 0;
       capturedList = data.requests || [];
       updateCaptureButton();
+      updateFallbackButton();
       elements.tabInspectorCount.textContent = capturedList.length;
       renderRequestsList();
     } catch (_) {
@@ -573,6 +583,31 @@
     elements.toggleCaptureBtn.classList.toggle('active', captureEnabled);
     elements.captureBtnLabel.textContent = captureEnabled ? 'Capturing' : 'Paused';
   }
+
+  function updateFallbackButton() {
+    elements.toggleFallbackBtn.classList.toggle('active', fallbackEnabled);
+    elements.fallbackBtnLabel.textContent = `Fallback: ${fallbackEnabled ? 'ON' : 'OFF'} (${cachedResponsesCount})`;
+  }
+
+  elements.toggleFallbackBtn.addEventListener('click', async () => {
+    try {
+      const next = !fallbackEnabled;
+      const res = await fetch('/api/v1/requests/fallback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: next })
+      });
+      if (res.ok) {
+        const payload = await res.json();
+        fallbackEnabled = Boolean(payload.fallbackEnabled);
+        cachedResponsesCount = payload.cachedResponses || 0;
+        updateFallbackButton();
+        showToast(next ? 'Offline fallback cache enabled' : 'Offline fallback cache disabled', 'success');
+      }
+    } catch (e) {
+      showToast('Failed to toggle fallback cache', 'error');
+    }
+  });
 
   elements.toggleCaptureBtn.addEventListener('click', async () => {
     try {
@@ -630,6 +665,8 @@
         (item.host || '').toLowerCase().includes(q) ||
         (item.user || '').toLowerCase().includes(q) ||
         (item.tunnel || '').toLowerCase().includes(q) ||
+        (item.error || '').toLowerCase().includes(q) ||
+        (item.protocol || '').toLowerCase().includes(q) ||
         String(item.statusCode).includes(q)
       );
     });
@@ -638,7 +675,7 @@
     const renderKey = [
       capturedList.length,
       selectedId,
-      filtered.map(item => `${item.id}:${item.statusCode}:${item.durationMs}:${item.user || ''}`).join(',')
+      filtered.map(item => `${item.id}:${item.statusCode}:${item.durationMs}:${item.user || ''}:${item.servedFromCache ? 1 : 0}`).join(',')
     ].join('|');
 
     if (renderKey === lastRenderedListKey) {
@@ -664,7 +701,10 @@
     elements.requestsList.innerHTML = filtered.map(item => {
       const ts = new Date(item.timestamp).toLocaleTimeString();
       const replayChip = item.replayedFrom ? `<span class="replay-tag">REPLAY #${item.replayedFrom}</span>` : '';
+      const cacheChip = item.servedFromCache ? '<span class="cached-tag">CACHED</span>' : '';
+      const errChip = (item.error && !item.servedFromCache) ? '<span class="err-tag">ERR</span>' : '';
       const isSelected = item.id === selectedId ? ' selected' : '';
+      const statusLabel = item.statusCode > 0 ? item.statusCode : 'ERR';
       return `
         <button type="button" class="req-item${isSelected}" data-req-id="${item.id}" role="option" aria-selected="${item.id === selectedId}">
           <div class="req-item-top">
@@ -672,11 +712,11 @@
               <span class="method-pill method-${escapeHtml(item.method)}">${escapeHtml(item.method)}</span>
               <span class="req-item-path" title="${escapeHtml(item.path)}">${escapeHtml(item.path)}</span>
             </div>
-            <span class="status-pill tabular ${statusClass(item.statusCode)}">${item.statusCode}</span>
+            <span class="status-pill tabular ${statusClass(item.statusCode)}">${statusLabel}</span>
           </div>
           <div class="req-item-meta">
             <span class="req-item-host">${item.user ? `${renderUserPill(item.user, true)} ` : ''}${escapeHtml(item.host || item.tunnel)} &middot; ${escapeHtml(item.direction)}</span>
-            <span class="tabular">${replayChip} ${item.durationMs}ms &middot; ${ts}</span>
+            <span class="tabular">${cacheChip}${errChip}${replayChip} ${item.durationMs}ms &middot; ${ts}</span>
           </div>
         </button>
       `;
@@ -781,6 +821,23 @@
     elements.detailTarget.textContent = ex.targetAddr || '-';
     elements.detailDuration.textContent = `${ex.durationMs} ms`;
     elements.detailTime.textContent = new Date(ex.timestamp).toLocaleTimeString();
+
+    if (ex.error) {
+      elements.detailErrorBanner.style.display = 'flex';
+      elements.detailErrorBanner.classList.toggle('is-fallback', Boolean(ex.servedFromCache));
+      elements.detailErrorTitle.textContent = ex.servedFromCache
+        ? 'Target Unreachable — Served Last Valid Cached Response'
+        : 'Target Unreachable — Upstream Stream Error';
+      elements.detailErrorMsg.textContent = ex.error;
+    } else {
+      elements.detailErrorBanner.style.display = 'none';
+    }
+
+    const canReplayHTTP = !ex.protocol || ex.protocol === 'http';
+    elements.replayBtn.disabled = !canReplayHTTP;
+    elements.editReplayBtn.disabled = !canReplayHTTP;
+    elements.replayBtn.title = canReplayHTTP ? '' : 'Replay is only supported for HTTP exchanges';
+    elements.editReplayBtn.title = canReplayHTTP ? '' : 'Replay is only supported for HTTP exchanges';
 
     elements.reqSizeTag.textContent = formatBytes(ex.reqBodySize);
     elements.respSizeTag.textContent = formatBytes(ex.respBodySize);

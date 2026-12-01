@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -312,5 +313,239 @@ func TestInspectorAPIRoutesAndReplay(t *testing.T) {
 	// Always verify ReplayExchange missing ID returns error cleanly
 	if _, err := hub.ReplayExchange(context.Background(), 9999, nil); err == nil {
 		t.Fatalf("expected error for missing exchange ID")
+	}
+
+	// Verify /api/v1/requests/fallback POST & DELETE
+	fbOffReq := httptest.NewRequest(http.MethodPost, "/api/v1/requests/fallback", strings.NewReader(`{"enabled":false}`))
+	fbOffRec := httptest.NewRecorder()
+	mux.ServeHTTP(fbOffRec, fbOffReq)
+	if fbOffRec.Code != http.StatusOK || hub.IsFallbackEnabled() {
+		t.Fatalf("expected fallback disabled, code=%d enabled=%v", fbOffRec.Code, hub.IsFallbackEnabled())
+	}
+
+	fbOnReq := httptest.NewRequest(http.MethodPost, "/api/v1/requests/fallback", strings.NewReader(`{"enabled":true}`))
+	fbOnRec := httptest.NewRecorder()
+	mux.ServeHTTP(fbOnRec, fbOnReq)
+	if fbOnRec.Code != http.StatusOK || !hub.IsFallbackEnabled() {
+		t.Fatalf("expected fallback enabled, code=%d enabled=%v", fbOnRec.Code, hub.IsFallbackEnabled())
+	}
+
+	fbDelReq := httptest.NewRequest(http.MethodDelete, "/api/v1/requests/fallback", nil)
+	fbDelRec := httptest.NewRecorder()
+	mux.ServeHTTP(fbDelRec, fbDelReq)
+	if fbDelRec.Code != http.StatusOK {
+		t.Fatalf("DELETE /api/v1/requests/fallback failed: %d", fbDelRec.Code)
+	}
+}
+
+func TestInspectorHTTPFallbackCacheOnUnreachableTarget(t *testing.T) {
+	hub := NewHub("server", "1.0.0-test", "go1.25")
+	tunnelLabel := "R:10010=>192.168.178.25:80"
+	targetAddr := "127.0.0.1:10010"
+
+	// 1. Capture a healthy HTTP exchange so fallback cache gets populated
+	clientLeft, pipeSrc := net.Pipe()
+	pipeDst, serverRight := net.Pipe()
+	wrappedSrc, wrappedDst, cleanup := hub.WrapPipeForUser("tino")("inbound", tunnelLabel, targetAddr, pipeSide{pipeSrc}, pipeSide{pipeDst})
+
+	var pipeWG sync.WaitGroup
+	pipeWG.Add(1)
+	go func() {
+		defer pipeWG.Done()
+		defer cleanup()
+		cio.Pipe(wrappedSrc, wrappedDst)
+	}()
+
+	go func() {
+		defer serverRight.Close()
+		br := bufio.NewReader(serverRight)
+		req, err := http.ReadRequest(br)
+		if err != nil {
+			return
+		}
+		_, _ = io.ReadAll(req.Body)
+		_ = req.Body.Close()
+		body := `{"power":4200}`
+		resp := &http.Response{
+			StatusCode:    http.StatusOK,
+			Status:        "200 OK",
+			Proto:         "HTTP/1.1",
+			ProtoMajor:    1,
+			ProtoMinor:    1,
+			Header:        http.Header{"Content-Type": []string{"application/json"}},
+			Body:          io.NopCloser(strings.NewReader(body)),
+			ContentLength: int64(len(body)),
+			Close:         true,
+		}
+		_ = resp.Write(serverRight)
+	}()
+
+	_, _ = io.WriteString(clientLeft, "GET /api/solar HTTP/1.1\r\nHost: solar.local\r\nConnection: close\r\n\r\n")
+	resp, err := http.ReadResponse(bufio.NewReader(clientLeft), nil)
+	if err != nil {
+		t.Fatalf("healthy read resp: %v", err)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	_ = clientLeft.Close()
+	pipeWG.Wait()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && hub.FallbackCacheCount() == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if hub.FallbackCacheCount() != 1 {
+		t.Fatalf("expected 1 cached fallback response, got %d", hub.FallbackCacheCount())
+	}
+
+	// 2. Simulate unreachable target host with fallback enabled
+	dialErr := errors.New(`ssh: rejected: connect failed ("dial tcp 192.168.178.25:80: connect: no route to host")`)
+	errClient, errSrc := net.Pipe()
+	var errWG sync.WaitGroup
+	errWG.Add(1)
+	go func() {
+		defer errWG.Done()
+		defer errSrc.Close()
+		hub.HandleStreamErrorForUser("tino")("inbound", tunnelLabel, targetAddr, pipeSide{errSrc}, dialErr)
+	}()
+
+	_, _ = io.WriteString(errClient, "GET /api/solar HTTP/1.1\r\nHost: solar.local\r\nConnection: close\r\n\r\n")
+	fbResp, err := http.ReadResponse(bufio.NewReader(errClient), nil)
+	if err != nil {
+		t.Fatalf("expected cached HTTP fallback response, got err: %v", err)
+	}
+	fbBody, _ := io.ReadAll(fbResp.Body)
+	_ = fbResp.Body.Close()
+	_ = errClient.Close()
+	errWG.Wait()
+
+	if fbResp.StatusCode != http.StatusOK || fbResp.Header.Get("X-Chisel-Fallback") != "cached" {
+		t.Fatalf("unexpected fallback response headers/status: %v %+v", fbResp.StatusCode, fbResp.Header)
+	}
+	if string(fbBody) != `{"power":4200}` {
+		t.Fatalf("unexpected cached body: %q", string(fbBody))
+	}
+
+	summaries := hub.GetExchangeSummaries()
+	if len(summaries) < 2 || !summaries[0].ServedFromCache || summaries[0].User != "tino" || !strings.Contains(summaries[0].Error, "no route to host") {
+		t.Fatalf("unexpected fallback exchange summary: %+v", summaries[0])
+	}
+
+	// 3. Disable fallback -> returns no cached body and records 502 error
+	hub.SetFallbackEnabled(false)
+	errClient2, errSrc2 := net.Pipe()
+	errWG.Add(1)
+	go func() {
+		defer errWG.Done()
+		defer errSrc2.Close()
+		hub.HandleStreamErrorForUser("tino")("inbound", tunnelLabel, targetAddr, pipeSide{errSrc2}, dialErr)
+	}()
+	_, _ = io.WriteString(errClient2, "GET /api/solar HTTP/1.1\r\nHost: solar.local\r\nConnection: close\r\n\r\n")
+	if _, readErr := http.ReadResponse(bufio.NewReader(errClient2), nil); readErr == nil {
+		t.Fatalf("expected EOF/error when fallback is disabled")
+	}
+	_ = errClient2.Close()
+	errWG.Wait()
+
+	latest := hub.GetExchangeSummaries()[0]
+	if latest.ServedFromCache || latest.StatusCode != http.StatusBadGateway || !strings.Contains(latest.Error, "no route to host") {
+		t.Fatalf("expected uncached 502 error summary, got %+v", latest)
+	}
+}
+
+func TestInspectorModbusTCPCaptureAndFallback(t *testing.T) {
+	hub := NewHub("server", "1.0.0-test", "go1.25")
+	tunnelLabel := "R:10013=>192.168.178.25:502"
+	targetAddr := "127.0.0.1:10013"
+
+	// Modbus TCP FC03 Read Holding Registers: TxID=0x0001, Proto=0x0000, Len=6, Unit=1, FC=3, Addr=0, Qty=2
+	mbReq1 := []byte{0x00, 0x01, 0x00, 0x00, 0x00, 0x06, 0x01, 0x03, 0x00, 0x00, 0x00, 0x02}
+	// Modbus TCP FC03 Response: TxID=0x0001, Proto=0x0000, Len=7, Unit=1, FC=3, ByteCount=4, Regs=[0x12,0x34,0x56,0x78]
+	mbResp1 := []byte{0x00, 0x01, 0x00, 0x00, 0x00, 0x07, 0x01, 0x03, 0x04, 0x12, 0x34, 0x56, 0x78}
+
+	// 1. Capture live Modbus TCP exchange
+	clientLeft, pipeSrc := net.Pipe()
+	pipeDst, serverRight := net.Pipe()
+	wrappedSrc, wrappedDst, cleanup := hub.WrapPipeForUser("tino")("inbound", tunnelLabel, targetAddr, pipeSide{pipeSrc}, pipeSide{pipeDst})
+
+	var pipeWG sync.WaitGroup
+	pipeWG.Add(1)
+	go func() {
+		defer pipeWG.Done()
+		defer cleanup()
+		cio.Pipe(wrappedSrc, wrappedDst)
+	}()
+
+	go func() {
+		defer serverRight.Close()
+		frame, err := readModbusFrame(serverRight)
+		if err != nil {
+			return
+		}
+		if !bytes.Equal(frame, mbReq1) {
+			return
+		}
+		_, _ = serverRight.Write(mbResp1)
+	}()
+
+	if _, err := clientLeft.Write(mbReq1); err != nil {
+		t.Fatalf("write mbReq1: %v", err)
+	}
+	gotResp1, err := readModbusFrame(clientLeft)
+	if err != nil {
+		t.Fatalf("read mbResp1: %v", err)
+	}
+	if !bytes.Equal(gotResp1, mbResp1) {
+		t.Fatalf("unexpected live modbus resp: %x", gotResp1)
+	}
+	_ = clientLeft.Close()
+	pipeWG.Wait()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && hub.FallbackCacheCount() == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if hub.FallbackCacheCount() != 1 {
+		t.Fatalf("expected 1 cached modbus response, got %d", hub.FallbackCacheCount())
+	}
+
+	// 2. Simulate unreachable 192.168.178.25:502 with new TxID 0x0042
+	dialErr := errors.New(`ssh: rejected: connect failed ("dial tcp 192.168.178.25:502: connect: no route to host")`)
+	mbReq2 := []byte{0x00, 0x42, 0x00, 0x00, 0x00, 0x06, 0x01, 0x03, 0x00, 0x00, 0x00, 0x02}
+
+	errClient, errSrc := net.Pipe()
+	var errWG sync.WaitGroup
+	errWG.Add(1)
+	go func() {
+		defer errWG.Done()
+		defer errSrc.Close()
+		hub.HandleStreamErrorForUser("tino")("inbound", tunnelLabel, targetAddr, pipeSide{errSrc}, dialErr)
+	}()
+
+	if _, err := errClient.Write(mbReq2); err != nil {
+		t.Fatalf("write mbReq2: %v", err)
+	}
+	gotFallback, err := readModbusFrame(errClient)
+	if err != nil {
+		t.Fatalf("read modbus fallback resp: %v", err)
+	}
+	_ = errClient.Close()
+	errWG.Wait()
+
+	// Must match cached payload while patching Transaction ID to 0x00, 0x42
+	expectedFallback := append([]byte(nil), mbResp1...)
+	expectedFallback[0] = 0x00
+	expectedFallback[1] = 0x42
+	if !bytes.Equal(gotFallback, expectedFallback) {
+		t.Fatalf("expected patched modbus fallback %x, got %x", expectedFallback, gotFallback)
+	}
+
+	summaries := hub.GetExchangeSummaries()
+	if len(summaries) < 2 {
+		t.Fatalf("expected >= 2 summaries, got %d", len(summaries))
+	}
+	top := summaries[0]
+	if top.Protocol != "modbus" || top.Method != "MODBUS" || !top.ServedFromCache || top.User != "tino" || !strings.Contains(top.Error, "no route to host") {
+		t.Fatalf("unexpected modbus fallback summary: %+v", top)
 	}
 }

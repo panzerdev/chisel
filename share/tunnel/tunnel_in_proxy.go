@@ -2,6 +2,7 @@ package tunnel
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"sync"
@@ -16,6 +17,7 @@ import (
 type sshTunnel interface {
 	getSSH(ctx context.Context) ssh.Conn
 	inspectPipe(direction, tunnelLabel, targetAddr string, src, dst io.ReadWriteCloser) (io.ReadWriteCloser, io.ReadWriteCloser, func())
+	handleStreamError(direction, tunnelLabel, targetAddr string, src io.ReadWriteCloser, err error)
 }
 
 //Proxy is the inbound portion of a Tunnel
@@ -135,6 +137,14 @@ func (p *Proxy) runTCP(ctx context.Context) error {
 	}
 }
 
+func (p *Proxy) targetAddr() string {
+	host := p.remote.LocalHost
+	if host == "" || host == "0.0.0.0" || host == "::" || host == "[::]" {
+		host = "127.0.0.1"
+	}
+	return net.JoinHostPort(host, p.remote.LocalPort)
+}
+
 func (p *Proxy) pipeRemote(ctx context.Context, src io.ReadWriteCloser) {
 	defer src.Close()
 
@@ -148,24 +158,25 @@ func (p *Proxy) pipeRemote(ctx context.Context, src io.ReadWriteCloser) {
 	sshConn := p.sshTun.getSSH(ctx)
 	if sshConn == nil {
 		l.Debugf("No remote connection")
+		if !p.remote.Stdio {
+			p.sshTun.handleStreamError("inbound", p.remote.String(), p.targetAddr(), src, errors.New("no remote connection"))
+		}
 		return
 	}
 	//ssh request for tcp connection for this proxy's remote
 	dst, reqs, err := sshConn.OpenChannel("chisel", []byte(p.remote.Remote()))
 	if err != nil {
 		l.Infof("Stream error: %s", err)
+		if !p.remote.Stdio {
+			p.sshTun.handleStreamError("inbound", p.remote.String(), p.targetAddr(), src, err)
+		}
 		return
 	}
 	go ssh.DiscardRequests(reqs)
 	var pipeSrc, pipeDst io.ReadWriteCloser = src, dst
 	if !p.remote.Stdio {
-		host := p.remote.LocalHost
-		if host == "" || host == "0.0.0.0" || host == "::" || host == "[::]" {
-			host = "127.0.0.1"
-		}
-		targetAddr := net.JoinHostPort(host, p.remote.LocalPort)
 		var cleanup func()
-		pipeSrc, pipeDst, cleanup = p.sshTun.inspectPipe("inbound", p.remote.String(), targetAddr, src, dst)
+		pipeSrc, pipeDst, cleanup = p.sshTun.inspectPipe("inbound", p.remote.String(), p.targetAddr(), src, dst)
 		if cleanup != nil {
 			defer cleanup()
 		}

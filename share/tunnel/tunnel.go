@@ -30,6 +30,9 @@ type Config struct {
 	ACL func(addr string) bool
 	//PipeInspector optionally wraps TCP tunnel streams for passive traffic inspection.
 	PipeInspector func(direction, tunnelLabel, targetAddr string, src, dst io.ReadWriteCloser) (io.ReadWriteCloser, io.ReadWriteCloser, func())
+	//StreamErrorHandler is optionally called when opening a tunnel stream fails
+	//(e.g. target unreachable or remote client offline). src may be nil.
+	StreamErrorHandler func(direction, tunnelLabel, targetAddr string, src io.ReadWriteCloser, err error)
 }
 
 //Tunnel represents an SSH tunnel with proxy capabilities.
@@ -83,6 +86,12 @@ func (t *Tunnel) inspectPipe(direction, tunnelLabel, targetAddr string, src, dst
 		return src, dst, nil
 	}
 	return t.Config.PipeInspector(direction, tunnelLabel, targetAddr, src, dst)
+}
+
+func (t *Tunnel) handleStreamError(direction, tunnelLabel, targetAddr string, src io.ReadWriteCloser, err error) {
+	if t.Config.StreamErrorHandler != nil {
+		t.Config.StreamErrorHandler(direction, tunnelLabel, targetAddr, src, err)
+	}
 }
 
 //BindSSH provides an active SSH for use for tunnelling

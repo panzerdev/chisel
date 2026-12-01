@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -16,9 +18,10 @@ import (
 )
 
 const (
-	maxCaptureBody = 64 * 1024 // 64 KiB cap per captured request/response body
-	maxExchanges   = 200       // Ring buffer limit for captured HTTP exchanges
-	streamQueueCap = 64        // Max queued chunks per direction before non-blocking drop
+	maxCaptureBody     = 64 * 1024 // 64 KiB cap per captured request/response body
+	maxExchanges       = 200       // Ring buffer limit for captured exchanges
+	maxFallbackEntries = 500       // Max cached fallback responses
+	streamQueueCap     = 64        // Max queued chunks per direction before non-blocking drop
 )
 
 var httpMethods = []string{
@@ -35,49 +38,68 @@ var httpMethods = []string{
 
 var errStreamAborted = errors.New("inspection stream aborted")
 
-// HTTPExchange represents a captured HTTP/1.1 request and response pair.
+// fallbackEntry stores the last valid response for offline fallback serving.
+type fallbackEntry struct {
+	Protocol   string
+	StatusCode int
+	Status     string
+	Headers    map[string][]string
+	RawBody    []byte
+	BodyText   string
+	BodySize   int64
+	Binary     bool
+	RawFrame   []byte // Modbus TCP full ADU
+}
+
+// HTTPExchange represents a captured HTTP/1.1 or Modbus TCP request/response pair or stream error.
 type HTTPExchange struct {
-	ID           int64               `json:"id"`
-	Timestamp    time.Time           `json:"timestamp"`
-	User         string              `json:"user,omitempty"`
-	Tunnel       string              `json:"tunnel"`
-	Direction    string              `json:"direction"`
-	TargetAddr   string              `json:"targetAddr"`
-	Method       string              `json:"method"`
-	Host         string              `json:"host"`
-	Path         string              `json:"path"`
-	Proto        string              `json:"proto"`
-	ReqHeaders   map[string][]string `json:"reqHeaders"`
-	ReqBody      string              `json:"reqBody"`
-	ReqBodySize  int64               `json:"reqBodySize"`
-	ReqTruncated bool                `json:"reqTruncated"`
-	ReqBinary    bool                `json:"reqBinary"`
-	StatusCode   int                 `json:"statusCode"`
-	Status       string              `json:"status"`
-	RespHeaders  map[string][]string `json:"respHeaders"`
-	RespBody     string              `json:"respBody"`
-	RespBodySize int64               `json:"respBodySize"`
-	RespTruncated bool               `json:"respTruncated"`
-	RespBinary   bool                `json:"respBinary"`
-	DurationMs   int64               `json:"durationMs"`
-	ReplayedFrom int64               `json:"replayedFrom,omitempty"`
+	ID              int64               `json:"id"`
+	Timestamp       time.Time           `json:"timestamp"`
+	User            string              `json:"user,omitempty"`
+	Tunnel          string              `json:"tunnel"`
+	Direction       string              `json:"direction"`
+	TargetAddr      string              `json:"targetAddr"`
+	Protocol        string              `json:"protocol,omitempty"`
+	Method          string              `json:"method"`
+	Host            string              `json:"host"`
+	Path            string              `json:"path"`
+	Proto           string              `json:"proto"`
+	ReqHeaders      map[string][]string `json:"reqHeaders"`
+	ReqBody         string              `json:"reqBody"`
+	ReqBodySize     int64               `json:"reqBodySize"`
+	ReqTruncated    bool                `json:"reqTruncated"`
+	ReqBinary       bool                `json:"reqBinary"`
+	StatusCode      int                 `json:"statusCode"`
+	Status          string              `json:"status"`
+	RespHeaders     map[string][]string `json:"respHeaders"`
+	RespBody        string              `json:"respBody"`
+	RespBodySize    int64               `json:"respBodySize"`
+	RespTruncated   bool                `json:"respTruncated"`
+	RespBinary      bool                `json:"respBinary"`
+	DurationMs      int64               `json:"durationMs"`
+	ReplayedFrom    int64               `json:"replayedFrom,omitempty"`
+	Error           string              `json:"error,omitempty"`
+	ServedFromCache bool                `json:"servedFromCache,omitempty"`
 }
 
 // HTTPExchangeSummary is a lightweight view for polling the request list.
 type HTTPExchangeSummary struct {
-	ID           int64     `json:"id"`
-	Timestamp    time.Time `json:"timestamp"`
-	User         string    `json:"user,omitempty"`
-	Tunnel       string    `json:"tunnel"`
-	Direction    string    `json:"direction"`
-	Method       string    `json:"method"`
-	Host         string    `json:"host"`
-	Path         string    `json:"path"`
-	StatusCode   int       `json:"statusCode"`
-	DurationMs   int64     `json:"durationMs"`
-	ReqBodySize  int64     `json:"reqBodySize"`
-	RespBodySize int64     `json:"respBodySize"`
-	ReplayedFrom int64     `json:"replayedFrom,omitempty"`
+	ID              int64     `json:"id"`
+	Timestamp       time.Time `json:"timestamp"`
+	User            string    `json:"user,omitempty"`
+	Tunnel          string    `json:"tunnel"`
+	Direction       string    `json:"direction"`
+	Protocol        string    `json:"protocol,omitempty"`
+	Method          string    `json:"method"`
+	Host            string    `json:"host"`
+	Path            string    `json:"path"`
+	StatusCode      int       `json:"statusCode"`
+	DurationMs      int64     `json:"durationMs"`
+	ReqBodySize     int64     `json:"reqBodySize"`
+	RespBodySize    int64     `json:"respBodySize"`
+	ReplayedFrom    int64     `json:"replayedFrom,omitempty"`
+	Error           string    `json:"error,omitempty"`
+	ServedFromCache bool      `json:"servedFromCache,omitempty"`
 }
 
 // ReplayOptions allows overriding fields when replaying a captured request.
@@ -90,19 +112,22 @@ type ReplayOptions struct {
 
 func (e *HTTPExchange) summary() HTTPExchangeSummary {
 	return HTTPExchangeSummary{
-		ID:           e.ID,
-		Timestamp:    e.Timestamp,
-		User:         e.User,
-		Tunnel:       e.Tunnel,
-		Direction:    e.Direction,
-		Method:       e.Method,
-		Host:         e.Host,
-		Path:         e.Path,
-		StatusCode:   e.StatusCode,
-		DurationMs:   e.DurationMs,
-		ReqBodySize:  e.ReqBodySize,
-		RespBodySize: e.RespBodySize,
-		ReplayedFrom: e.ReplayedFrom,
+		ID:              e.ID,
+		Timestamp:       e.Timestamp,
+		User:            e.User,
+		Tunnel:          e.Tunnel,
+		Direction:       e.Direction,
+		Protocol:        e.Protocol,
+		Method:          e.Method,
+		Host:            e.Host,
+		Path:            e.Path,
+		StatusCode:      e.StatusCode,
+		DurationMs:      e.DurationMs,
+		ReqBodySize:     e.ReqBodySize,
+		RespBodySize:    e.RespBodySize,
+		ReplayedFrom:    e.ReplayedFrom,
+		Error:           e.Error,
+		ServedFromCache: e.ServedFromCache,
 	}
 }
 
@@ -219,7 +244,7 @@ func (r *inspectRWC) CloseWrite() error {
 	return r.inner.Close()
 }
 
-// WrapPipe wraps src and dst for passive HTTP/1.1 inspection if capture is enabled.
+// WrapPipe wraps src and dst for passive HTTP/1.1 & Modbus TCP inspection if capture is enabled.
 func (h *Hub) WrapPipe(direction, tunnelLabel, targetAddr string, src, dst io.ReadWriteCloser) (io.ReadWriteCloser, io.ReadWriteCloser, func()) {
 	return h.WrapPipeForUser("")(direction, tunnelLabel, targetAddr, src, dst)
 }
@@ -233,7 +258,7 @@ func (h *Hub) WrapPipeForUser(user string) func(direction, tunnelLabel, targetAd
 		reqStream := newChunkStream()
 		respStream := newChunkStream()
 
-		go h.inspectHTTPStream(user, direction, tunnelLabel, targetAddr, reqStream, respStream)
+		go h.inspectStream(user, direction, tunnelLabel, targetAddr, reqStream, respStream)
 
 		wrappedSrc := &inspectRWC{inner: src, stream: reqStream}
 		wrappedDst := &inspectRWC{inner: dst, stream: respStream}
@@ -245,51 +270,83 @@ func (h *Hub) WrapPipeForUser(user string) func(direction, tunnelLabel, targetAd
 	}
 }
 
-// sniffHTTPMethod reads initial bytes from reqStream and checks if they match
-// an HTTP/1.x request method prefix. Non-HTTP protocols (TLS, SSH, raw binary)
-// are rejected on the very first non-matching byte.
-func sniffHTTPMethod(r io.Reader) ([]byte, bool) {
+func looksLikeModbusPrefix(b []byte) bool {
+	if len(b) >= 3 && b[2] != 0x00 {
+		return false
+	}
+	if len(b) >= 4 && b[3] != 0x00 {
+		return false
+	}
+	if len(b) >= 6 {
+		length := binary.BigEndian.Uint16(b[4:6])
+		if length < 2 || length > 260 {
+			return false
+		}
+	}
+	if len(b) >= 8 {
+		fc := b[7]
+		if fc == 0 || fc > 127 {
+			return false
+		}
+	}
+	return true
+}
+
+// sniffStreamProtocol reads initial bytes and classifies the stream as "http",
+// "modbus", or "" (other protocols such as TLS/SSH, rejected ASAP).
+func sniffStreamProtocol(r io.Reader) (string, []byte) {
 	var prefix []byte
-	buf := make([]byte, 16)
+	buf := make([]byte, 8)
 	for len(prefix) < 8 {
 		n, err := r.Read(buf[:8-len(prefix)])
 		if n > 0 {
 			prefix = append(prefix, buf[:n]...)
 			s := string(prefix)
-			matchedFull := false
-			possiblePrefix := false
+
+			httpFull := false
+			httpPossible := false
 			for _, m := range httpMethods {
 				if strings.HasPrefix(s, m) {
-					matchedFull = true
+					httpFull = true
 					break
 				}
 				if strings.HasPrefix(m, s) {
-					possiblePrefix = true
+					httpPossible = true
 				}
 			}
-			if matchedFull {
-				return prefix, true
+			if httpFull {
+				return "http", prefix
 			}
-			if !possiblePrefix {
-				return prefix, false
+
+			modbusPossible := looksLikeModbusPrefix(prefix)
+			if len(prefix) == 8 && modbusPossible {
+				return "modbus", prefix
+			}
+			if !httpPossible && !modbusPossible {
+				return "", prefix
 			}
 		}
 		if err != nil {
-			return prefix, false
+			return "", prefix
 		}
 	}
-	return prefix, false
+	return "", prefix
 }
 
-func (h *Hub) inspectHTTPStream(user, direction, tunnelLabel, targetAddr string, reqStream, respStream *chunkStream) {
+func (h *Hub) inspectStream(user, direction, tunnelLabel, targetAddr string, reqStream, respStream *chunkStream) {
 	defer reqStream.Abort()
 	defer respStream.Abort()
 
-	prefix, isHTTP := sniffHTTPMethod(reqStream)
-	if !isHTTP {
-		return
+	proto, prefix := sniffStreamProtocol(reqStream)
+	switch proto {
+	case "http":
+		h.inspectHTTPStream(user, direction, tunnelLabel, targetAddr, prefix, reqStream, respStream)
+	case "modbus":
+		h.inspectModbusStream(user, direction, tunnelLabel, targetAddr, prefix, reqStream, respStream)
 	}
+}
 
+func (h *Hub) inspectHTTPStream(user, direction, tunnelLabel, targetAddr string, prefix []byte, reqStream, respStream *chunkStream) {
 	reqReader := io.MultiReader(bytes.NewReader(prefix), reqStream)
 	reqBR := bufio.NewReaderSize(reqReader, 8192)
 	respBR := bufio.NewReaderSize(respStream, 8192)
@@ -305,7 +362,7 @@ func (h *Hub) inspectHTTPStream(user, direction, tunnelLabel, targetAddr string,
 			return
 		}
 
-		reqBody, reqSize, reqTrunc, reqBin, err := readLimitedBody(req.Body, maxCaptureBody)
+		reqBody, _, reqSize, reqTrunc, reqBin, err := readLimitedBody(req.Body, maxCaptureBody)
 		_ = req.Body.Close()
 		if err != nil {
 			return
@@ -316,7 +373,7 @@ func (h *Hub) inspectHTTPStream(user, direction, tunnelLabel, targetAddr string,
 			return
 		}
 
-		respBody, respSize, respTrunc, respBin, err := readLimitedBody(resp.Body, maxCaptureBody)
+		respBody, respRaw, respSize, respTrunc, respBin, err := readLimitedBody(resp.Body, maxCaptureBody)
 		_ = resp.Body.Close()
 		if err != nil {
 			return
@@ -332,12 +389,14 @@ func (h *Hub) inspectHTTPStream(user, direction, tunnelLabel, targetAddr string,
 			path = "/"
 		}
 
+		respHeaders := cloneHeader(resp.Header)
 		ex := &HTTPExchange{
 			Timestamp:     reqStart,
 			User:          user,
 			Tunnel:        tunnelLabel,
 			Direction:     direction,
 			TargetAddr:    targetAddr,
+			Protocol:      "http",
 			Method:        req.Method,
 			Host:          req.Host,
 			Path:          path,
@@ -349,7 +408,7 @@ func (h *Hub) inspectHTTPStream(user, direction, tunnelLabel, targetAddr string,
 			ReqBinary:     reqBin,
 			StatusCode:    resp.StatusCode,
 			Status:        resp.Status,
-			RespHeaders:   cloneHeader(resp.Header),
+			RespHeaders:   respHeaders,
 			RespBody:      respBody,
 			RespBodySize:  respSize,
 			RespTruncated: respTrunc,
@@ -358,17 +417,437 @@ func (h *Hub) inspectHTTPStream(user, direction, tunnelLabel, targetAddr string,
 		}
 		h.AddExchange(ex)
 
+		if resp.StatusCode >= 200 && resp.StatusCode < 500 && !respTrunc {
+			key := httpCacheKey(tunnelLabel, req.Method, path)
+			h.putFallback(key, &fallbackEntry{
+				Protocol:   "http",
+				StatusCode: resp.StatusCode,
+				Status:     resp.Status,
+				Headers:    respHeaders,
+				RawBody:    respRaw,
+				BodyText:   respBody,
+				BodySize:   respSize,
+				Binary:     respBin,
+			})
+		}
+
 		if req.Close || resp.Close {
 			return
 		}
 	}
 }
 
+func (h *Hub) inspectModbusStream(user, direction, tunnelLabel, targetAddr string, prefix []byte, reqStream, respStream *chunkStream) {
+	reqReader := io.MultiReader(bytes.NewReader(prefix), reqStream)
+	for {
+		reqFrame, err := readModbusFrame(reqReader)
+		if err != nil {
+			return
+		}
+		reqStart := time.Now()
+
+		respFrame, err := readModbusFrame(respStream)
+		if err != nil {
+			return
+		}
+
+		durationMs := time.Since(reqStart).Milliseconds()
+		if durationMs < 0 {
+			durationMs = 0
+		}
+
+		isException := len(respFrame) >= 8 && (respFrame[7]&0x80) != 0
+		statusCode := 200
+		statusText := "200 Modbus OK"
+		if isException {
+			statusCode = 500
+			statusText = fmt.Sprintf("500 Modbus Exception (0x%02X)", respFrame[7])
+		}
+
+		reqHex := formatHexBytes(reqFrame)
+		respHex := formatHexBytes(respFrame)
+		ex := &HTTPExchange{
+			Timestamp:    reqStart,
+			User:         user,
+			Tunnel:       tunnelLabel,
+			Direction:    direction,
+			TargetAddr:   targetAddr,
+			Protocol:     "modbus",
+			Method:       "MODBUS",
+			Host:         targetAddr,
+			Path:         formatModbusSummary(reqFrame),
+			Proto:        "Modbus/TCP",
+			ReqBody:      reqHex,
+			ReqBodySize:  int64(len(reqFrame)),
+			StatusCode:   statusCode,
+			Status:       statusText,
+			RespBody:     respHex,
+			RespBodySize: int64(len(respFrame)),
+			DurationMs:   durationMs,
+		}
+		h.AddExchange(ex)
+
+		if !isException && isModbusCacheableFC(reqFrame[7]) {
+			rawCopy := make([]byte, len(respFrame))
+			copy(rawCopy, respFrame)
+			h.putFallback(modbusCacheKey(tunnelLabel, reqFrame), &fallbackEntry{
+				Protocol: "modbus",
+				RawFrame: rawCopy,
+			})
+		}
+	}
+}
+
+func readModbusFrame(r io.Reader) ([]byte, error) {
+	var hdr [6]byte
+	if _, err := io.ReadFull(r, hdr[:]); err != nil {
+		return nil, err
+	}
+	if binary.BigEndian.Uint16(hdr[2:4]) != 0 {
+		return nil, errors.New("invalid modbus protocol id")
+	}
+	length := int(binary.BigEndian.Uint16(hdr[4:6]))
+	if length < 2 || length > 260 {
+		return nil, errors.New("invalid modbus length")
+	}
+	frame := make([]byte, 6+length)
+	copy(frame[:6], hdr[:])
+	if _, err := io.ReadFull(r, frame[6:]); err != nil {
+		return nil, err
+	}
+	return frame, nil
+}
+
+func isModbusCacheableFC(fc byte) bool {
+	switch fc {
+	case 1, 2, 3, 4, 7, 11, 12, 17, 20, 24, 43:
+		return true
+	default:
+		return false
+	}
+}
+
+func modbusFunctionName(fc byte) string {
+	switch fc & 0x7f {
+	case 1:
+		return "Read Coils"
+	case 2:
+		return "Read Discrete Inputs"
+	case 3:
+		return "Read Holding Regs"
+	case 4:
+		return "Read Input Regs"
+	case 5:
+		return "Write Single Coil"
+	case 6:
+		return "Write Single Reg"
+	case 15:
+		return "Write Multiple Coils"
+	case 16:
+		return "Write Multiple Regs"
+	case 23:
+		return "Read/Write Regs"
+	default:
+		return fmt.Sprintf("FC%02d", fc&0x7f)
+	}
+}
+
+func formatModbusSummary(frame []byte) string {
+	if len(frame) < 8 {
+		return "Modbus Frame"
+	}
+	unit := frame[6]
+	fc := frame[7]
+	name := modbusFunctionName(fc)
+	if len(frame) >= 12 {
+		addr := binary.BigEndian.Uint16(frame[8:10])
+		val := binary.BigEndian.Uint16(frame[10:12])
+		if fc >= 1 && fc <= 4 {
+			return fmt.Sprintf("Unit %d · FC%02d %s @%d (x%d)", unit, fc, name, addr, val)
+		}
+		return fmt.Sprintf("Unit %d · FC%02d %s @%d (0x%04X)", unit, fc, name, addr, val)
+	}
+	return fmt.Sprintf("Unit %d · FC%02d %s", unit, fc, name)
+}
+
+func formatHexBytes(b []byte) string {
+	if len(b) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	for i, v := range b {
+		if i > 0 {
+			sb.WriteByte(' ')
+		}
+		fmt.Fprintf(&sb, "%02X", v)
+	}
+	return sb.String()
+}
+
+func httpCacheKey(tunnelLabel, method, path string) string {
+	return tunnelLabel + "|http|" + method + "|" + path
+}
+
+func modbusCacheKey(tunnelLabel string, reqFrame []byte) string {
+	if len(reqFrame) < 8 {
+		return ""
+	}
+	return tunnelLabel + "|modbus|" + hex.EncodeToString(reqFrame[6:])
+}
+
+type readDeadliner interface {
+	SetReadDeadline(time.Time) error
+}
+
+// HandleStreamErrorForUser returns a StreamErrorHandler that records unreachable-target
+// failures in the Inspector and serves the last valid cached response when enabled.
+func (h *Hub) HandleStreamErrorForUser(user string) func(direction, tunnelLabel, targetAddr string, src io.ReadWriteCloser, err error) {
+	return func(direction, tunnelLabel, targetAddr string, src io.ReadWriteCloser, dialErr error) {
+		errText := "connection failed"
+		if dialErr != nil {
+			errText = dialErr.Error()
+		}
+		now := time.Now()
+
+		if src == nil {
+			h.AddExchange(&HTTPExchange{
+				Timestamp:  now,
+				User:       user,
+				Tunnel:     tunnelLabel,
+				Direction:  direction,
+				TargetAddr: targetAddr,
+				Protocol:   "tcp",
+				Method:     "TCP",
+				Host:       targetAddr,
+				Path:       tunnelLabel,
+				Proto:      "TCP",
+				StatusCode: 502,
+				Status:     "502 Unreachable",
+				Error:      errText,
+			})
+			return
+		}
+
+		if dl, ok := src.(readDeadliner); ok {
+			_ = dl.SetReadDeadline(time.Now().Add(2 * time.Second))
+		}
+
+		proto, prefix := sniffStreamProtocol(src)
+		switch proto {
+		case "http":
+			h.handleHTTPErrorFallback(user, direction, tunnelLabel, targetAddr, prefix, src, errText)
+		case "modbus":
+			h.handleModbusErrorFallback(user, direction, tunnelLabel, targetAddr, prefix, src, errText)
+		default:
+			h.AddExchange(&HTTPExchange{
+				Timestamp:   now,
+				User:        user,
+				Tunnel:      tunnelLabel,
+				Direction:   direction,
+				TargetAddr:  targetAddr,
+				Protocol:    "tcp",
+				Method:      "TCP",
+				Host:        targetAddr,
+				Path:        tunnelLabel,
+				Proto:       "TCP",
+				ReqBody:     formatHexBytes(prefix),
+				ReqBodySize: int64(len(prefix)),
+				StatusCode:  502,
+				Status:      "502 Unreachable",
+				Error:       errText,
+			})
+		}
+	}
+}
+
+func (h *Hub) handleHTTPErrorFallback(user, direction, tunnelLabel, targetAddr string, prefix []byte, src io.ReadWriteCloser, errText string) {
+	reqStart := time.Now()
+	reqBR := bufio.NewReaderSize(io.MultiReader(bytes.NewReader(prefix), src), 8192)
+	req, err := http.ReadRequest(reqBR)
+	if err != nil {
+		h.AddExchange(&HTTPExchange{
+			Timestamp:  reqStart,
+			User:       user,
+			Tunnel:     tunnelLabel,
+			Direction:  direction,
+			TargetAddr: targetAddr,
+			Protocol:   "http",
+			Method:     "HTTP",
+			Host:       targetAddr,
+			Path:       tunnelLabel,
+			StatusCode: 502,
+			Status:     "502 Bad Gateway",
+			Error:      errText,
+		})
+		return
+	}
+	reqBody, _, reqSize, reqTrunc, reqBin, _ := readLimitedBody(req.Body, maxCaptureBody)
+	_ = req.Body.Close()
+
+	path := req.URL.RequestURI()
+	if path == "" {
+		path = "/"
+	}
+
+	if h.IsFallbackEnabled() {
+		if entry := h.getFallback(httpCacheKey(tunnelLabel, req.Method, path)); entry != nil {
+			if writeErr := writeCachedHTTPResponse(src, entry); writeErr == nil {
+				respHdr := cloneHeader(http.Header(entry.Headers))
+				respHdr["X-Chisel-Fallback"] = []string{"cached"}
+				h.AddExchange(&HTTPExchange{
+					Timestamp:       reqStart,
+					User:            user,
+					Tunnel:          tunnelLabel,
+					Direction:       direction,
+					TargetAddr:      targetAddr,
+					Protocol:        "http",
+					Method:          req.Method,
+					Host:            req.Host,
+					Path:            path,
+					Proto:           req.Proto,
+					ReqHeaders:      cloneHeader(req.Header),
+					ReqBody:         reqBody,
+					ReqBodySize:     reqSize,
+					ReqTruncated:    reqTrunc,
+					ReqBinary:       reqBin,
+					StatusCode:      entry.StatusCode,
+					Status:          entry.Status,
+					RespHeaders:     respHdr,
+					RespBody:        entry.BodyText,
+					RespBodySize:    entry.BodySize,
+					RespBinary:      entry.Binary,
+					DurationMs:      time.Since(reqStart).Milliseconds(),
+					Error:           errText,
+					ServedFromCache: true,
+				})
+				return
+			}
+		}
+	}
+
+	h.AddExchange(&HTTPExchange{
+		Timestamp:    reqStart,
+		User:         user,
+		Tunnel:       tunnelLabel,
+		Direction:    direction,
+		TargetAddr:   targetAddr,
+		Protocol:     "http",
+		Method:       req.Method,
+		Host:         req.Host,
+		Path:         path,
+		Proto:        req.Proto,
+		ReqHeaders:   cloneHeader(req.Header),
+		ReqBody:      reqBody,
+		ReqBodySize:  reqSize,
+		ReqTruncated: reqTrunc,
+		ReqBinary:    reqBin,
+		StatusCode:   502,
+		Status:       "502 Bad Gateway",
+		Error:        errText,
+	})
+}
+
+func writeCachedHTTPResponse(w io.Writer, entry *fallbackEntry) error {
+	var buf bytes.Buffer
+	statusLine := entry.Status
+	if statusLine == "" {
+		statusLine = fmt.Sprintf("%d %s", entry.StatusCode, http.StatusText(entry.StatusCode))
+	}
+	fmt.Fprintf(&buf, "HTTP/1.1 %s\r\n", statusLine)
+	for k, vals := range entry.Headers {
+		if isHopByHopHeader(k) {
+			continue
+		}
+		for _, v := range vals {
+			fmt.Fprintf(&buf, "%s: %s\r\n", k, v)
+		}
+	}
+	buf.WriteString("X-Chisel-Fallback: cached\r\n")
+	fmt.Fprintf(&buf, "Content-Length: %d\r\n", len(entry.RawBody))
+	buf.WriteString("Connection: close\r\n\r\n")
+	buf.Write(entry.RawBody)
+	_, err := w.Write(buf.Bytes())
+	return err
+}
+
+func (h *Hub) handleModbusErrorFallback(user, direction, tunnelLabel, targetAddr string, prefix []byte, src io.ReadWriteCloser, errText string) {
+	firstReader := io.MultiReader(bytes.NewReader(prefix), src)
+	deadlineEnd := time.Now().Add(4 * time.Second)
+	for i := 0; i < 16 && time.Now().Before(deadlineEnd); i++ {
+		var r io.Reader = src
+		if i == 0 {
+			r = firstReader
+		} else if dl, ok := src.(readDeadliner); ok {
+			_ = dl.SetReadDeadline(time.Now().Add(400 * time.Millisecond))
+		}
+
+		reqFrame, err := readModbusFrame(r)
+		if err != nil {
+			return
+		}
+		reqStart := time.Now()
+		reqHex := formatHexBytes(reqFrame)
+
+		if h.IsFallbackEnabled() {
+			if entry := h.getFallback(modbusCacheKey(tunnelLabel, reqFrame)); entry != nil && len(entry.RawFrame) >= 8 {
+				reply := make([]byte, len(entry.RawFrame))
+				copy(reply, entry.RawFrame)
+				reply[0] = reqFrame[0]
+				reply[1] = reqFrame[1]
+
+				if _, writeErr := src.Write(reply); writeErr == nil {
+					h.AddExchange(&HTTPExchange{
+						Timestamp:       reqStart,
+						User:            user,
+						Tunnel:          tunnelLabel,
+						Direction:       direction,
+						TargetAddr:      targetAddr,
+						Protocol:        "modbus",
+						Method:          "MODBUS",
+						Host:            targetAddr,
+						Path:            formatModbusSummary(reqFrame),
+						Proto:           "Modbus/TCP",
+						ReqBody:         reqHex,
+						ReqBodySize:     int64(len(reqFrame)),
+						StatusCode:      200,
+						Status:          "200 Cached Fallback",
+						RespBody:        formatHexBytes(reply),
+						RespBodySize:    int64(len(reply)),
+						DurationMs:      time.Since(reqStart).Milliseconds(),
+						Error:           errText,
+						ServedFromCache: true,
+					})
+					continue
+				}
+			}
+		}
+
+		h.AddExchange(&HTTPExchange{
+			Timestamp:   reqStart,
+			User:        user,
+			Tunnel:      tunnelLabel,
+			Direction:   direction,
+			TargetAddr:  targetAddr,
+			Protocol:    "modbus",
+			Method:      "MODBUS",
+			Host:        targetAddr,
+			Path:        formatModbusSummary(reqFrame),
+			Proto:       "Modbus/TCP",
+			ReqBody:     reqHex,
+			ReqBodySize: int64(len(reqFrame)),
+			StatusCode:  502,
+			Status:      "502 Unreachable",
+			Error:       errText,
+		})
+		return
+	}
+}
+
 // readLimitedBody reads up to limit bytes for capture and drains the rest so
 // HTTP/1.1 keep-alive framing remains aligned on subsequent requests.
-func readLimitedBody(r io.ReadCloser, limit int64) (content string, total int64, truncated bool, binary bool, err error) {
+func readLimitedBody(r io.ReadCloser, limit int64) (content string, rawCopy []byte, total int64, truncated bool, binary bool, err error) {
 	if r == nil {
-		return "", 0, false, false, nil
+		return "", nil, 0, false, false, nil
 	}
 	var buf bytes.Buffer
 	tmp := make([]byte, 4096)
@@ -392,18 +871,20 @@ func readLimitedBody(r io.ReadCloser, limit int64) (content string, total int64,
 			if readErr == io.EOF {
 				break
 			}
-			return "", total, truncated, false, readErr
+			return "", nil, total, truncated, false, readErr
 		}
 	}
 
 	raw := buf.Bytes()
 	if len(raw) == 0 {
-		return "", total, truncated, false, nil
+		return "", nil, total, truncated, false, nil
 	}
+	rawCopy = make([]byte, len(raw))
+	copy(rawCopy, raw)
 	if isBinaryPayload(raw) {
-		return base64.StdEncoding.EncodeToString(raw), total, truncated, true, nil
+		return base64.StdEncoding.EncodeToString(raw), rawCopy, total, truncated, true, nil
 	}
-	return string(raw), total, truncated, false, nil
+	return string(raw), rawCopy, total, truncated, false, nil
 }
 
 func isBinaryPayload(b []byte) bool {
@@ -437,6 +918,9 @@ func (h *Hub) ReplayExchange(ctx context.Context, id int64, opts *ReplayOptions)
 	orig := h.GetExchange(id)
 	if orig == nil {
 		return nil, fmt.Errorf("request #%d not found", id)
+	}
+	if orig.Protocol != "" && orig.Protocol != "http" {
+		return nil, fmt.Errorf("replay is only supported for HTTP exchanges (got %s)", orig.Protocol)
 	}
 	if orig.TargetAddr == "" {
 		return nil, fmt.Errorf("request #%d has no replay target address", id)
@@ -530,7 +1014,7 @@ func (h *Hub) ReplayExchange(ctx context.Context, id int64, opts *ReplayOptions)
 	}
 	defer resp.Body.Close()
 
-	respBody, respSize, respTrunc, respBin, err := readLimitedBody(resp.Body, maxCaptureBody)
+	respBody, _, respSize, respTrunc, respBin, err := readLimitedBody(resp.Body, maxCaptureBody)
 	if err != nil {
 		return nil, fmt.Errorf("failed reading replay response: %w", err)
 	}
@@ -551,6 +1035,7 @@ func (h *Hub) ReplayExchange(ctx context.Context, id int64, opts *ReplayOptions)
 		Tunnel:        orig.Tunnel,
 		Direction:     orig.Direction,
 		TargetAddr:    orig.TargetAddr,
+		Protocol:      "http",
 		Method:        method,
 		Host:          req.Host,
 		Path:          path,

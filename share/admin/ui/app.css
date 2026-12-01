@@ -787,6 +787,78 @@ body {
 .method-POST { background: rgba(16, 185, 129, 0.16); color: #34d399; }
 .method-PUT, .method-PATCH { background: rgba(245, 158, 11, 0.16); color: #fbbf24; }
 .method-DELETE { background: rgba(244, 63, 94, 0.16); color: #fb7185; }
+.method-MODBUS { background: rgba(168, 85, 247, 0.18); color: #d8b4fe; }
+.method-TCP, .method-HTTP { background: rgba(100, 116, 139, 0.22); color: #cbd5e1; }
+
+.btn-fallback {
+  background: rgba(100, 116, 139, 0.15);
+  color: var(--text-secondary);
+}
+
+.btn-fallback .capture-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+
+.btn-fallback.active {
+  background: rgba(245, 158, 11, 0.15);
+  color: #fbbf24;
+  border-color: rgba(245, 158, 11, 0.35);
+}
+
+.btn-fallback.active .capture-dot {
+  background: #f59e0b;
+  box-shadow: 0 0 8px #f59e0b;
+}
+
+.cached-tag {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 0.65rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  background: rgba(245, 158, 11, 0.18);
+  color: #fcd34d;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+}
+
+.err-tag {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 0.65rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  background: rgba(244, 63, 94, 0.18);
+  color: #fda4af;
+  border: 1px solid rgba(244, 63, 94, 0.35);
+}
+
+.detail-error-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  font-size: 0.78rem;
+  border: 1px solid rgba(244, 63, 94, 0.35);
+  background: rgba(244, 63, 94, 0.12);
+  color: #fecdd3;
+}
+
+.detail-error-banner.is-fallback {
+  border-color: rgba(245, 158, 11, 0.38);
+  background: rgba(245, 158, 11, 0.12);
+  color: #fde68a;
+}
+
+.detail-error-banner code {
+  color: var(--text-primary);
+  word-break: break-all;
+}
 
 .status-pill {
   display: inline-block;

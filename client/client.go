@@ -213,6 +213,7 @@ func NewClient(c *Config) (*Client, error) {
 	client.connState = "disconnected"
 	client.reconnectCh = make(chan struct{}, 1)
 	var pipeInspector func(string, string, string, io.ReadWriteCloser, io.ReadWriteCloser) (io.ReadWriteCloser, io.ReadWriteCloser, func())
+	var streamErrHandler func(string, string, string, io.ReadWriteCloser, error)
 	if c.Admin != "" {
 		hub := admin.NewHub("client", chshare.BuildVersion, runtime.Version())
 		hub.SetClientStateProvider(client.GetClientState, client.TriggerReconnect)
@@ -224,15 +225,17 @@ func NewClient(c *Config) (*Client, error) {
 			Auth: c.AdminAuth,
 		})
 		pipeInspector = hub.WrapPipeForUser(user)
+		streamErrHandler = hub.HandleStreamErrorForUser(user)
 	}
 	//prepare client tunnel
 	client.tunnel = tunnel.New(tunnel.Config{
-		Logger:        client.Logger,
-		Inbound:       true, //client always accepts inbound
-		Outbound:      hasReverse,
-		Socks:         hasReverse && hasSocks,
-		KeepAlive:     client.config.KeepAlive,
-		PipeInspector: pipeInspector,
+		Logger:             client.Logger,
+		Inbound:            true, //client always accepts inbound
+		Outbound:           hasReverse,
+		Socks:              hasReverse && hasSocks,
+		KeepAlive:          client.config.KeepAlive,
+		PipeInspector:      pipeInspector,
+		StreamErrorHandler: streamErrHandler,
 	})
 	return client, nil
 }

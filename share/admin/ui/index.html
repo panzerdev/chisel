@@ -240,8 +240,14 @@
                 <option value="DELETE">DELETE</option>
                 <option value="HEAD">HEAD</option>
                 <option value="OPTIONS">OPTIONS</option>
+                <option value="MODBUS">MODBUS</option>
+                <option value="TCP">TCP</option>
               </select>
-              <button class="btn btn-sm btn-capture active" id="toggleCaptureBtn" type="button" title="Toggle HTTP traffic capture">
+              <button class="btn btn-sm btn-fallback active" id="toggleFallbackBtn" type="button" title="Serve last valid cached response when target host is unreachable">
+                <span class="capture-dot" aria-hidden="true"></span>
+                <span id="fallbackBtnLabel">Fallback: ON (0)</span>
+              </button>
+              <button class="btn btn-sm btn-capture active" id="toggleCaptureBtn" type="button" title="Toggle traffic inspection">
                 <span class="capture-dot" aria-hidden="true"></span>
                 <span id="captureBtnLabel">Capturing</span>
               </button>
@@ -293,6 +299,11 @@
                   <span>Target: <strong id="detailTarget" class="mono">-</strong></span>
                   <span>Duration: <strong id="detailDuration" class="mono tabular">0 ms</strong></span>
                   <span>Time: <strong id="detailTime" class="mono tabular">-</strong></span>
+                </div>
+
+                <div class="detail-error-banner" id="detailErrorBanner" style="display: none;">
+                  <strong id="detailErrorTitle">Target Unreachable</strong>
+                  <code id="detailErrorMsg" class="mono"></code>
                 </div>
 
                 <div class="subtab-bar" role="tablist" aria-label="Exchange payload view">

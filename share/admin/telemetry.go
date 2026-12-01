@@ -105,6 +105,11 @@ type Hub struct {
 	nextExchangeID atomic.Int64
 	exchanges      []*HTTPExchange
 
+	// Offline fallback response cache
+	fallbackEnabled atomic.Bool
+	fallbackCache   map[string]*fallbackEntry
+	fallbackOrder   []string
+
 	// Callbacks to query live server or client state
 	serverStateFn func() *ServerState
 	clientStateFn func() *ClientState
@@ -115,16 +120,19 @@ type Hub struct {
 // NewHub creates a new Telemetry Hub
 func NewHub(mode, version, goVersion string) *Hub {
 	h := &Hub{
-		startTime:   time.Now(),
-		mode:        mode,
-		version:     version,
-		goVersion:   goVersion,
-		maxLogs:     150,
-		logs:        make([]LogEntry, 0, 150),
-		subscribers: make(map[chan string]struct{}),
-		exchanges:   make([]*HTTPExchange, 0, maxExchanges),
+		startTime:     time.Now(),
+		mode:          mode,
+		version:       version,
+		goVersion:     goVersion,
+		maxLogs:       150,
+		logs:          make([]LogEntry, 0, 150),
+		subscribers:   make(map[chan string]struct{}),
+		exchanges:     make([]*HTTPExchange, 0, maxExchanges),
+		fallbackCache: make(map[string]*fallbackEntry),
+		fallbackOrder: make([]string, 0, maxFallbackEntries),
 	}
 	h.captureEnabled.Store(true)
+	h.fallbackEnabled.Store(true)
 	go h.meterLoop()
 	return h
 }
@@ -335,4 +343,55 @@ func (h *Hub) ClearExchanges() {
 	h.mu.Lock()
 	h.exchanges = h.exchanges[:0]
 	h.mu.Unlock()
+}
+
+// IsFallbackEnabled reports whether cached fallback responses are served when targets are unreachable.
+func (h *Hub) IsFallbackEnabled() bool {
+	return h.fallbackEnabled.Load()
+}
+
+// SetFallbackEnabled turns offline fallback caching/serving on or off.
+func (h *Hub) SetFallbackEnabled(enabled bool) {
+	h.fallbackEnabled.Store(enabled)
+}
+
+// FallbackCacheCount returns the number of unique cached fallback responses.
+func (h *Hub) FallbackCacheCount() int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return len(h.fallbackCache)
+}
+
+// ClearFallbackCache empties the offline fallback response cache.
+func (h *Hub) ClearFallbackCache() {
+	h.mu.Lock()
+	h.fallbackCache = make(map[string]*fallbackEntry)
+	h.fallbackOrder = h.fallbackOrder[:0]
+	h.mu.Unlock()
+}
+
+func (h *Hub) putFallback(key string, entry *fallbackEntry) {
+	if key == "" || entry == nil {
+		return
+	}
+	h.mu.Lock()
+	if _, exists := h.fallbackCache[key]; !exists {
+		if len(h.fallbackOrder) >= maxFallbackEntries {
+			oldest := h.fallbackOrder[0]
+			h.fallbackOrder = h.fallbackOrder[1:]
+			delete(h.fallbackCache, oldest)
+		}
+		h.fallbackOrder = append(h.fallbackOrder, key)
+	}
+	h.fallbackCache[key] = entry
+	h.mu.Unlock()
+}
+
+func (h *Hub) getFallback(key string) *fallbackEntry {
+	if key == "" {
+		return nil
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.fallbackCache[key]
 }

@@ -114,6 +114,7 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/tunnels", s.handleTunnels)
 	mux.HandleFunc("/api/v1/requests", s.handleRequests)
 	mux.HandleFunc("/api/v1/requests/capture", s.handleRequestsCapture)
+	mux.HandleFunc("/api/v1/requests/fallback", s.handleRequestsFallback)
 	mux.HandleFunc("/api/v1/requests/", s.handleRequestDetail)
 	mux.HandleFunc("/api/v1/reconnect", s.handleReconnect)
 	mux.HandleFunc("/api/v1/events", s.handleEvents)
@@ -206,16 +207,45 @@ func (s *Server) handleRequests(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		resp := struct {
-			Capturing bool                  `json:"capturing"`
-			Requests  []HTTPExchangeSummary `json:"requests"`
+			Capturing       bool                  `json:"capturing"`
+			FallbackEnabled bool                  `json:"fallbackEnabled"`
+			CachedResponses int                   `json:"cachedResponses"`
+			Requests        []HTTPExchangeSummary `json:"requests"`
 		}{
-			Capturing: s.hub.IsCaptureEnabled(),
-			Requests:  s.hub.GetExchangeSummaries(),
+			Capturing:       s.hub.IsCaptureEnabled(),
+			FallbackEnabled: s.hub.IsFallbackEnabled(),
+			CachedResponses: s.hub.FallbackCacheCount(),
+			Requests:        s.hub.GetExchangeSummaries(),
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(resp)
 	case http.MethodDelete:
 		s.hub.ClearExchanges()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"cleared"}`))
+	default:
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleRequestsFallback(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodPost:
+		var body struct {
+			Enabled bool `json:"enabled"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
+			http.Error(w, "Invalid JSON payload", http.StatusBadRequest)
+			return
+		}
+		s.hub.SetFallbackEnabled(body.Enabled)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"fallbackEnabled": body.Enabled,
+			"cachedResponses": s.hub.FallbackCacheCount(),
+		})
+	case http.MethodDelete:
+		s.hub.ClearFallbackCache()
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"cleared"}`))
 	default:
