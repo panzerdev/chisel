@@ -248,7 +248,12 @@ func (s *Server) handleRequestsFallback(w http.ResponseWriter, r *http.Request) 
 			"cachedResponses": s.hub.FallbackCacheCount(),
 		})
 	case http.MethodDelete:
-		s.hub.ClearFallbackCache()
+		key := r.URL.Query().Get("key")
+		if key != "" {
+			s.hub.DeleteFallbackCacheEntry(key)
+		} else {
+			s.hub.ClearFallbackCache()
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"cleared"}`))
 	default:
@@ -263,6 +268,7 @@ func (s *Server) handleFallbackRules(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"rules":           s.hub.GetAllFallbackRules(),
 			"cachedResponses": s.hub.FallbackCacheCount(),
+			"cachedEntries":   s.hub.GetFallbackCacheItems(),
 		})
 	case http.MethodPost, http.MethodPut:
 		var rule FallbackRule

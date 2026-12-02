@@ -83,7 +83,10 @@ func (r *FallbackRule) clone() *FallbackRule {
 
 // fallbackEntry stores the last valid response for offline fallback serving.
 type fallbackEntry struct {
+	Route      string
 	Protocol   string
+	Summary    string
+	UpdatedAt  time.Time
 	StatusCode int
 	Status     string
 	Headers    map[string][]string
@@ -92,6 +95,16 @@ type fallbackEntry struct {
 	BodySize   int64
 	Binary     bool
 	RawFrame   []byte // Modbus TCP full ADU
+}
+
+// FallbackCacheItem is a lightweight JSON summary of a cached fallback response.
+type FallbackCacheItem struct {
+	Key       string    `json:"key"`
+	Route     string    `json:"route"`
+	Protocol  string    `json:"protocol"`
+	Summary   string    `json:"summary"`
+	Size      int       `json:"size"`
+	UpdatedAt time.Time `json:"updatedAt"`
 }
 
 // HTTPExchange represents a captured HTTP/1.1 or Modbus TCP request/response pair or stream error.
@@ -465,7 +478,10 @@ func (h *Hub) inspectHTTPStream(user, direction, tunnelLabel, targetAddr string,
 		if resp.StatusCode >= 200 && resp.StatusCode < 500 && !respTrunc {
 			key := httpCacheKey(tunnelLabel, req.Method, path)
 			h.putFallback(key, &fallbackEntry{
+				Route:      tunnelLabel,
 				Protocol:   "http",
+				Summary:    fmt.Sprintf("%s %s (%d)", req.Method, path, resp.StatusCode),
+				UpdatedAt:  time.Now(),
 				StatusCode: resp.StatusCode,
 				Status:     resp.Status,
 				Headers:    respHeaders,
@@ -542,8 +558,11 @@ func (h *Hub) inspectModbusStream(user, direction, tunnelLabel, targetAddr strin
 			rawCopy := make([]byte, len(respFrame))
 			copy(rawCopy, respFrame)
 			h.putFallback(modbusCacheKey(tunnelLabel, reqFrame), &fallbackEntry{
-				Protocol: "modbus",
-				RawFrame: rawCopy,
+				Route:     tunnelLabel,
+				Protocol:  "modbus",
+				Summary:   formatModbusSummary(reqFrame),
+				UpdatedAt: time.Now(),
+				RawFrame:  rawCopy,
 			})
 		}
 	}

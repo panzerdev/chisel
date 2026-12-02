@@ -244,7 +244,13 @@
                 <option value="MODBUS">MODBUS</option>
                 <option value="TCP">TCP</option>
               </select>
-              <span class="badge badge-pill tabular" id="fallbackSummaryBadge" title="Configured per-route fallback rules & cached responses">Fallback Rules: 0 &middot; Cached: 0</span>
+              <select id="reqUserFilter" class="input-control input-sm" aria-label="Filter by Chisel user">
+                <option value="">All Users</option>
+              </select>
+              <select id="reqRouteFilter" class="input-control input-sm" aria-label="Filter by tunnel route">
+                <option value="">All Routes</option>
+              </select>
+              <button type="button" class="btn btn-sm btn-fallback-summary tabular" id="fallbackSummaryBtn" title="Manage all fallback rules and cached responses">Fallback Rules: 0 &middot; Cached: 0</button>
               <button class="btn btn-sm btn-capture active" id="toggleCaptureBtn" type="button" title="Toggle traffic inspection">
                 <span class="capture-dot" aria-hidden="true"></span>
                 <span id="captureBtnLabel">Capturing</span>
@@ -575,6 +581,43 @@
         <button type="submit" class="btn btn-sm btn-action" id="fbSaveBtn">Save Rule</button>
       </div>
     </form>
+  </dialog>
+
+  <!-- Native Fallback Rules & Cache Overview Dialog -->
+  <dialog id="fallbackOverviewDialog" class="modal-dialog modal-lg" aria-labelledby="fbOverviewTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h3 id="fbOverviewTitle">Fallback Rules &amp; Cached Responses</h3>
+          <p class="modal-subtitle">Manage per-route fallback rules and inspect or prune cached offline responses.</p>
+        </div>
+        <button type="button" class="btn btn-xs" id="fbOverviewCloseBtn" aria-label="Close dialog">&times;</button>
+      </div>
+      <div class="modal-form-body">
+        <div class="overview-section">
+          <div class="section-hdr">
+            <span>Configured Route Rules (<span id="fbOverviewRulesCount">0</span>)</span>
+          </div>
+          <div class="overview-add-row">
+            <input type="text" id="fbNewRouteInput" list="fbRouteSuggestions" class="input-control input-sm mono" placeholder="Route e.g. R:10014=>192.168.178.66:502">
+            <datalist id="fbRouteSuggestions"></datalist>
+            <button type="button" class="btn btn-sm btn-action" id="fbAddNewRuleBtn">+ Add Rule</button>
+          </div>
+          <div id="fbOverviewRulesList" class="overview-list"></div>
+        </div>
+
+        <div class="overview-section">
+          <div class="section-hdr">
+            <span>Cached Responses (<span id="fbOverviewCacheCount">0</span>)</span>
+            <button type="button" class="btn btn-xs btn-danger" id="fbClearAllCacheBtn">Clear All Cache</button>
+          </div>
+          <div id="fbOverviewCacheList" class="overview-list"></div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-sm" id="fbOverviewDoneBtn">Close</button>
+      </div>
+    </div>
   </dialog>
 
   <!-- Toast Container -->

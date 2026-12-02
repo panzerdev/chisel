@@ -376,6 +376,49 @@ func (h *Hub) ClearFallbackCache() {
 	h.mu.Unlock()
 }
 
+// GetFallbackCacheItems returns summaries of all cached fallback entries, newest first.
+func (h *Hub) GetFallbackCacheItems() []FallbackCacheItem {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	out := make([]FallbackCacheItem, 0, len(h.fallbackOrder))
+	for i := len(h.fallbackOrder) - 1; i >= 0; i-- {
+		key := h.fallbackOrder[i]
+		e, ok := h.fallbackCache[key]
+		if !ok || e == nil {
+			continue
+		}
+		sz := len(e.RawBody)
+		if e.Protocol == "modbus" {
+			sz = len(e.RawFrame)
+		}
+		out = append(out, FallbackCacheItem{
+			Key:       key,
+			Route:     e.Route,
+			Protocol:  e.Protocol,
+			Summary:   e.Summary,
+			Size:      sz,
+			UpdatedAt: e.UpdatedAt,
+		})
+	}
+	return out
+}
+
+// DeleteFallbackCacheEntry removes a single cached fallback response by key.
+func (h *Hub) DeleteFallbackCacheEntry(key string) {
+	if key == "" {
+		return
+	}
+	h.mu.Lock()
+	delete(h.fallbackCache, key)
+	for i, k := range h.fallbackOrder {
+		if k == key {
+			h.fallbackOrder = append(h.fallbackOrder[:i], h.fallbackOrder[i+1:]...)
+			break
+		}
+	}
+	h.mu.Unlock()
+}
+
 func (h *Hub) putFallback(key string, entry *fallbackEntry) {
 	if key == "" || entry == nil {
 		return

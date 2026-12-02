@@ -39,9 +39,11 @@
     // HTTP Inspector elements
     reqSearchInput: document.getElementById('reqSearchInput'),
     reqMethodFilter: document.getElementById('reqMethodFilter'),
+    reqUserFilter: document.getElementById('reqUserFilter'),
+    reqRouteFilter: document.getElementById('reqRouteFilter'),
     toggleCaptureBtn: document.getElementById('toggleCaptureBtn'),
     captureBtnLabel: document.getElementById('captureBtnLabel'),
-    fallbackSummaryBadge: document.getElementById('fallbackSummaryBadge'),
+    fallbackSummaryBtn: document.getElementById('fallbackSummaryBtn'),
     refreshReqsBtn: document.getElementById('refreshReqsBtn'),
     clearReqsBtn: document.getElementById('clearReqsBtn'),
     requestsList: document.getElementById('requestsList'),
@@ -131,6 +133,18 @@
     fbDeleteBtn: document.getElementById('fbDeleteBtn'),
     fbSaveBtn: document.getElementById('fbSaveBtn'),
 
+    fallbackOverviewDialog: document.getElementById('fallbackOverviewDialog'),
+    fbOverviewCloseBtn: document.getElementById('fbOverviewCloseBtn'),
+    fbOverviewDoneBtn: document.getElementById('fbOverviewDoneBtn'),
+    fbOverviewRulesCount: document.getElementById('fbOverviewRulesCount'),
+    fbOverviewCacheCount: document.getElementById('fbOverviewCacheCount'),
+    fbNewRouteInput: document.getElementById('fbNewRouteInput'),
+    fbRouteSuggestions: document.getElementById('fbRouteSuggestions'),
+    fbAddNewRuleBtn: document.getElementById('fbAddNewRuleBtn'),
+    fbOverviewRulesList: document.getElementById('fbOverviewRulesList'),
+    fbClearAllCacheBtn: document.getElementById('fbClearAllCacheBtn'),
+    fbOverviewCacheList: document.getElementById('fbOverviewCacheList'),
+
     toastContainer: document.getElementById('toastContainer')
   };
 
@@ -148,6 +162,7 @@
   let captureEnabled = true;
   let fallbackRules = {};
   let cachedResponsesCount = 0;
+  let cachedEntriesList = [];
   let activeFallbackRoute = '';
   let editingOverrides = [];
   let selectedExchange = null;
@@ -243,6 +258,8 @@
   elements.logFilterInput.addEventListener('input', applyLogFilter);
   elements.reqSearchInput.addEventListener('input', renderRequestsList);
   elements.reqMethodFilter.addEventListener('change', renderRequestsList);
+  elements.reqUserFilter.addEventListener('change', renderRequestsList);
+  elements.reqRouteFilter.addEventListener('change', renderRequestsList);
 
   // Logs auto-scroll handling
   elements.logsTerminal.addEventListener('scroll', () => {
@@ -634,11 +651,49 @@
       capturedList = data.requests || [];
       updateCaptureButton();
       updateFallbackSummary();
+      syncInspectorFilterOptions();
       elements.tabInspectorCount.textContent = capturedList.length;
       renderRequestsList();
     } catch (_) {
       // ignore transient poll errors
     }
+  }
+
+  function syncInspectorFilterOptions() {
+    const users = new Set();
+    const routes = new Set();
+    for (const item of capturedList) {
+      if (item.user) users.add(item.user);
+      if (item.tunnel) routes.add(item.tunnel);
+    }
+    const tunnels = (lastStatusData && (
+      (lastStatusData.server && lastStatusData.server.tunnels) ||
+      (lastStatusData.client && lastStatusData.client.tunnels)
+    )) || [];
+    for (const t of tunnels) {
+      if (t.user) users.add(t.user);
+      if (t.route || t.id) routes.add(t.route || t.id);
+    }
+
+    const syncSelect = (sel, allLabel, values) => {
+      const prev = sel.value;
+      const sorted = Array.from(values).sort((a, b) => a.localeCompare(b));
+      const desired = ['', ...sorted];
+      const current = Array.from(sel.options).map(o => o.value);
+      if (current.length === desired.length && current.every((v, i) => v === desired[i])) {
+        return;
+      }
+      sel.innerHTML = `<option value="">${escapeHtml(allLabel)}</option>` +
+        sorted.map(v => `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`).join('');
+      if (prev && sorted.includes(prev)) {
+        sel.value = prev;
+      } else if (prev !== '') {
+        sel.value = '';
+      }
+    };
+
+    syncSelect(elements.reqUserFilter, 'All Users', users);
+    syncSelect(elements.reqRouteFilter, 'All Routes', routes);
   }
 
   function updateCaptureButton() {
@@ -648,8 +703,169 @@
 
   function updateFallbackSummary() {
     const activeCount = Object.values(fallbackRules).filter(r => r && r.enabled).length;
-    elements.fallbackSummaryBadge.textContent = `Fallback Rules: ${activeCount} \u00b7 Cached: ${cachedResponsesCount}`;
+    elements.fallbackSummaryBtn.textContent = `Fallback Rules: ${activeCount} \u00b7 Cached: ${cachedResponsesCount}`;
+    elements.fallbackSummaryBtn.classList.toggle('has-rules', activeCount > 0 || cachedResponsesCount > 0);
   }
+
+  async function refreshFallbackOverviewData() {
+    try {
+      const res = await fetch('/api/v1/fallback/rules');
+      if (!res.ok) return;
+      const data = await res.json();
+      fallbackRules = data.rules || {};
+      cachedResponsesCount = data.cachedResponses || 0;
+      cachedEntriesList = data.cachedEntries || [];
+      updateFallbackSummary();
+      renderFallbackOverview();
+    } catch (_) {
+      // ignore
+    }
+  }
+
+  function renderFallbackOverview() {
+    const routeSuggestions = new Set(Object.keys(fallbackRules));
+    for (const c of cachedEntriesList) {
+      if (c.route) routeSuggestions.add(c.route);
+    }
+    const tunnels = (lastStatusData && (
+      (lastStatusData.server && lastStatusData.server.tunnels) ||
+      (lastStatusData.client && lastStatusData.client.tunnels)
+    )) || [];
+    for (const t of tunnels) {
+      if (t.route || t.id) routeSuggestions.add(t.route || t.id);
+    }
+    elements.fbRouteSuggestions.innerHTML = Array.from(routeSuggestions)
+      .sort((a, b) => a.localeCompare(b))
+      .map(r => `<option value="${escapeHtml(r)}">`)
+      .join('');
+
+    const ruleEntries = Object.values(fallbackRules).sort((a, b) => (a.route || '').localeCompare(b.route || ''));
+    elements.fbOverviewRulesCount.textContent = ruleEntries.length;
+    if (ruleEntries.length === 0) {
+      elements.fbOverviewRulesList.innerHTML = '<div class="override-empty">No route fallback rules configured yet. Enter a route above to add one.</div>';
+    } else {
+      elements.fbOverviewRulesList.innerHTML = ruleEntries.map(r => {
+        const ovCount = Array.isArray(r.modbusOverrides) ? r.modbusOverrides.length : 0;
+        const ovBadge = ovCount > 0 ? `<span class="cached-tag">${ovCount} Override${ovCount > 1 ? 's' : ''}</span>` : '';
+        const modeTxt = r.mode === 'custom' ? `custom: ${r.modbusValue || 'HTTP'}` : (r.mode || 'last_valid');
+        return `
+          <div class="overview-row">
+            <div class="overview-row-main">
+              <div class="overview-row-top">
+                <span class="fallback-pill ${r.enabled ? 'is-on' : ''}">${r.enabled ? 'ON' : 'OFF'}</span>
+                <strong class="mono">${escapeHtml(r.route)}</strong>
+                ${ovBadge}
+              </div>
+              <div class="overview-row-sub">Mode: <span class="mono">${escapeHtml(modeTxt)}</span></div>
+            </div>
+            <div class="overview-row-actions">
+              <button type="button" class="btn btn-xs" data-ov-edit-rule="${escapeHtml(r.route)}">Edit</button>
+              <button type="button" class="btn btn-xs btn-danger" data-ov-del-rule="${escapeHtml(r.route)}">Remove</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      elements.fbOverviewRulesList.querySelectorAll('[data-ov-edit-rule]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const route = btn.getAttribute('data-ov-edit-rule');
+          openFallbackDialog(route, fallbackRules[route]);
+        });
+      });
+      elements.fbOverviewRulesList.querySelectorAll('[data-ov-del-rule]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const route = btn.getAttribute('data-ov-del-rule');
+          try {
+            const res = await fetch(`/api/v1/fallback/rules?route=${encodeURIComponent(route)}`, { method: 'DELETE' });
+            if (res.ok) {
+              delete fallbackRules[route];
+              showToast(`Removed fallback rule for ${route}`, 'success');
+              fetchStatus();
+              await refreshFallbackOverviewData();
+            }
+          } catch (_) {
+            showToast('Failed to remove rule', 'error');
+          }
+        });
+      });
+    }
+
+    elements.fbOverviewCacheCount.textContent = cachedEntriesList.length;
+    if (cachedEntriesList.length === 0) {
+      elements.fbOverviewCacheList.innerHTML = '<div class="override-empty">No responses cached yet. Live HTTP and Modbus responses are cached automatically.</div>';
+    } else {
+      elements.fbOverviewCacheList.innerHTML = cachedEntriesList.map(c => {
+        const ts = c.updatedAt ? new Date(c.updatedAt).toLocaleTimeString() : '-';
+        const protoUpper = (c.protocol || 'tcp').toUpperCase();
+        return `
+          <div class="overview-row">
+            <div class="overview-row-main">
+              <div class="overview-row-top">
+                <span class="method-pill method-${escapeHtml(protoUpper)}">${escapeHtml(protoUpper)}</span>
+                <strong class="mono">${escapeHtml(c.route || '-')}</strong>
+                <span class="tabular" style="color: var(--text-muted); font-size: 0.7rem;">${formatBytes(c.size)} &middot; ${ts}</span>
+              </div>
+              <div class="overview-row-sub mono" title="${escapeHtml(c.summary)}">${escapeHtml(c.summary || c.key)}</div>
+            </div>
+            <div class="overview-row-actions">
+              ${c.route ? `<button type="button" class="btn btn-xs" data-ov-cache-rule="${escapeHtml(c.route)}">Rule</button>` : ''}
+              <button type="button" class="btn btn-xs btn-danger" data-ov-del-cache="${escapeHtml(c.key)}">Remove</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      elements.fbOverviewCacheList.querySelectorAll('[data-ov-cache-rule]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const route = btn.getAttribute('data-ov-cache-rule');
+          openFallbackDialog(route, fallbackRules[route]);
+        });
+      });
+      elements.fbOverviewCacheList.querySelectorAll('[data-ov-del-cache]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const key = btn.getAttribute('data-ov-del-cache');
+          try {
+            const res = await fetch(`/api/v1/requests/fallback?key=${encodeURIComponent(key)}`, { method: 'DELETE' });
+            if (res.ok) {
+              showToast('Cached entry removed', 'success');
+              await refreshFallbackOverviewData();
+            }
+          } catch (_) {
+            showToast('Failed to remove cached entry', 'error');
+          }
+        });
+      });
+    }
+  }
+
+  elements.fallbackSummaryBtn.addEventListener('click', async () => {
+    await refreshFallbackOverviewData();
+    elements.fallbackOverviewDialog.showModal();
+  });
+  elements.fbOverviewCloseBtn.addEventListener('click', () => elements.fallbackOverviewDialog.close());
+  elements.fbOverviewDoneBtn.addEventListener('click', () => elements.fallbackOverviewDialog.close());
+
+  elements.fbAddNewRuleBtn.addEventListener('click', () => {
+    const route = elements.fbNewRouteInput.value.trim();
+    if (!route) {
+      showToast('Enter or pick a route first', 'error');
+      return;
+    }
+    elements.fbNewRouteInput.value = '';
+    openFallbackDialog(route, fallbackRules[route]);
+  });
+
+  elements.fbClearAllCacheBtn.addEventListener('click', async () => {
+    try {
+      const res = await fetch('/api/v1/requests/fallback', { method: 'DELETE' });
+      if (res.ok) {
+        showToast('All cached fallback responses cleared', 'success');
+        await refreshFallbackOverviewData();
+      }
+    } catch (_) {
+      showToast('Failed to clear fallback cache', 'error');
+    }
+  });
 
   function updateFallbackModalVisibility() {
     elements.fbCustomFields.style.display = elements.fbModeInput.value === 'custom' ? 'flex' : 'none';
@@ -782,6 +998,9 @@
         elements.fallbackDialog.close();
         updateFallbackSummary();
         fetchStatus();
+        if (elements.fallbackOverviewDialog.open) {
+          refreshFallbackOverviewData();
+        }
         showToast(`Fallback rule removed for ${activeFallbackRoute}`, 'success');
       }
     } catch (_) {
@@ -821,6 +1040,9 @@
       elements.fallbackDialog.close();
       updateFallbackSummary();
       fetchStatus();
+      if (elements.fallbackOverviewDialog.open) {
+        refreshFallbackOverviewData();
+      }
       showToast(`Fallback ${saved.enabled ? 'enabled' : 'disabled'} (${saved.mode}) for ${saved.route}`, 'success');
     } catch (_) {
       showToast('Failed to save fallback rule', 'error');
@@ -908,9 +1130,13 @@
   function renderRequestsList() {
     const q = elements.reqSearchInput.value.trim().toLowerCase();
     const methodFilter = elements.reqMethodFilter.value;
+    const userFilter = elements.reqUserFilter.value;
+    const routeFilter = elements.reqRouteFilter.value;
 
     const filtered = capturedList.filter(item => {
       if (methodFilter && item.method !== methodFilter) return false;
+      if (userFilter && (item.user || '') !== userFilter) return false;
+      if (routeFilter && (item.tunnel || '') !== routeFilter) return false;
       if (!q) return true;
       return (
         (item.path || '').toLowerCase().includes(q) ||
@@ -927,6 +1153,10 @@
     const renderKey = [
       capturedList.length,
       selectedId,
+      methodFilter,
+      userFilter,
+      routeFilter,
+      q,
       filtered.map(item => `${item.id}:${item.statusCode}:${item.durationMs}:${item.user || ''}:${item.servedFromCache ? 1 : 0}`).join(',')
     ].join('|');
 

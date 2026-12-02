@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -358,6 +359,49 @@ func TestInspectorAPIRoutesAndReplay(t *testing.T) {
 	mux.ServeHTTP(ruleDelRec, ruleDelReq)
 	if ruleDelRec.Code != http.StatusOK || hub.GetFallbackRule("R:10014=>192.168.178.66:502") != nil {
 		t.Fatalf("DELETE /api/v1/fallback/rules failed: %d", ruleDelRec.Code)
+	}
+
+	// Verify cachedEntries listing & single-entry deletion by key
+	hub.putFallback("routeA|http|GET|/one", &fallbackEntry{
+		Route:     "routeA",
+		Protocol:  "http",
+		Summary:   "GET /one (200)",
+		RawBody:   []byte("one"),
+		UpdatedAt: time.Now(),
+	})
+	hub.putFallback("routeB|modbus|010300000002", &fallbackEntry{
+		Route:     "routeB",
+		Protocol:  "modbus",
+		Summary:   "Unit 1 · FC03 Read Holding Regs @0 (x2)",
+		RawFrame:  []byte{0, 1, 0, 0, 0, 7, 1, 3, 4, 0, 0, 0, 1},
+		UpdatedAt: time.Now(),
+	})
+
+	getCacheReq := httptest.NewRequest(http.MethodGet, "/api/v1/fallback/rules", nil)
+	getCacheRec := httptest.NewRecorder()
+	mux.ServeHTTP(getCacheRec, getCacheReq)
+	var overview struct {
+		CachedResponses int                 `json:"cachedResponses"`
+		CachedEntries   []FallbackCacheItem `json:"cachedEntries"`
+	}
+	if err := json.Unmarshal(getCacheRec.Body.Bytes(), &overview); err != nil {
+		t.Fatalf("decode fallback rules overview: %v", err)
+	}
+	if overview.CachedResponses != 2 || len(overview.CachedEntries) != 2 {
+		t.Fatalf("expected 2 cached entries, got %+v", overview)
+	}
+	if overview.CachedEntries[0].Route != "routeB" || overview.CachedEntries[0].Size != 13 {
+		t.Fatalf("unexpected newest cached entry: %+v", overview.CachedEntries[0])
+	}
+
+	delOneReq := httptest.NewRequest(http.MethodDelete, "/api/v1/requests/fallback?key="+url.QueryEscape("routeA|http|GET|/one"), nil)
+	delOneRec := httptest.NewRecorder()
+	mux.ServeHTTP(delOneRec, delOneReq)
+	if delOneRec.Code != http.StatusOK || hub.FallbackCacheCount() != 1 {
+		t.Fatalf("expected 1 cached entry remaining after single delete, got %d", hub.FallbackCacheCount())
+	}
+	if hub.getFallback("routeB|modbus|010300000002") == nil {
+		t.Fatalf("expected routeB cache entry to remain")
 	}
 }
 
