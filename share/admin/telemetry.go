@@ -33,15 +33,17 @@ type SessionInfo struct {
 
 // TunnelInfo represents a configured or running tunnel/remote
 type TunnelInfo struct {
-	ID          string `json:"id"`
-	User        string `json:"user,omitempty"`
-	Type        string `json:"type"` // "forward", "reverse", "socks"
-	Local       string `json:"local"`
-	Remote      string `json:"remote"`
-	Protocol    string `json:"protocol"` // "tcp", "udp"
-	ActiveConns int32  `json:"activeConns"`
-	BytesSent   int64  `json:"bytesSent"`
-	BytesRecv   int64  `json:"bytesRecv"`
+	ID          string        `json:"id"`
+	Route       string        `json:"route,omitempty"`
+	User        string        `json:"user,omitempty"`
+	Type        string        `json:"type"` // "forward", "reverse", "socks"
+	Local       string        `json:"local"`
+	Remote      string        `json:"remote"`
+	Protocol    string        `json:"protocol"` // "tcp", "udp"
+	ActiveConns int32         `json:"activeConns"`
+	BytesSent   int64         `json:"bytesSent"`
+	BytesRecv   int64         `json:"bytesRecv"`
+	Fallback    *FallbackRule `json:"fallback,omitempty"`
 }
 
 // ServerState provides state for server-mode telemetry
@@ -105,10 +107,11 @@ type Hub struct {
 	nextExchangeID atomic.Int64
 	exchanges      []*HTTPExchange
 
-	// Offline fallback response cache
+	// Offline fallback response cache & per-route rules
 	fallbackEnabled atomic.Bool
 	fallbackCache   map[string]*fallbackEntry
 	fallbackOrder   []string
+	fallbackRules   map[string]*FallbackRule
 
 	// Callbacks to query live server or client state
 	serverStateFn func() *ServerState
@@ -130,9 +133,10 @@ func NewHub(mode, version, goVersion string) *Hub {
 		exchanges:     make([]*HTTPExchange, 0, maxExchanges),
 		fallbackCache: make(map[string]*fallbackEntry),
 		fallbackOrder: make([]string, 0, maxFallbackEntries),
+		fallbackRules: make(map[string]*FallbackRule),
 	}
 	h.captureEnabled.Store(true)
-	h.fallbackEnabled.Store(true)
+	h.fallbackEnabled.Store(false)
 	go h.meterLoop()
 	return h
 }
@@ -248,11 +252,13 @@ func (h *Hub) Status() *SystemStatus {
 		if st.Server != nil {
 			st.ActiveSessions = len(st.Server.Sessions)
 			st.ActiveTunnels = len(st.Server.Tunnels)
+			h.enrichTunnelFallbacksLocked(st.Server.Tunnels)
 		}
 	} else if h.clientStateFn != nil {
 		st.Client = h.clientStateFn()
 		if st.Client != nil {
 			st.ActiveTunnels = len(st.Client.Tunnels)
+			h.enrichTunnelFallbacksLocked(st.Client.Tunnels)
 			if st.Client.ConnectionState == "connected" {
 				st.ActiveSessions = 1
 			}
@@ -394,4 +400,92 @@ func (h *Hub) getFallback(key string) *fallbackEntry {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	return h.fallbackCache[key]
+}
+
+func (h *Hub) enrichTunnelFallbacksLocked(tunnels []*TunnelInfo) {
+	for _, t := range tunnels {
+		if t == nil {
+			continue
+		}
+		key := t.Route
+		if key == "" {
+			key = t.ID
+		}
+		if r, ok := h.fallbackRules[key]; ok && r != nil {
+			cp := *r
+			t.Fallback = &cp
+		}
+	}
+}
+
+// SetFallbackRule creates or updates a per-route offline fallback rule.
+func (h *Hub) SetFallbackRule(rule FallbackRule) {
+	if rule.Route == "" {
+		return
+	}
+	switch rule.Mode {
+	case "last_valid", "zero", "custom":
+	default:
+		rule.Mode = "last_valid"
+	}
+	cp := rule
+	h.mu.Lock()
+	h.fallbackRules[rule.Route] = &cp
+	h.mu.Unlock()
+}
+
+// GetFallbackRule returns a copy of the configured rule for route, or nil.
+func (h *Hub) GetFallbackRule(route string) *FallbackRule {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if r, ok := h.fallbackRules[route]; ok && r != nil {
+		cp := *r
+		return &cp
+	}
+	return nil
+}
+
+// GetAllFallbackRules returns a copy of all configured per-route fallback rules.
+func (h *Hub) GetAllFallbackRules() map[string]*FallbackRule {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	out := make(map[string]*FallbackRule, len(h.fallbackRules))
+	for k, v := range h.fallbackRules {
+		if v != nil {
+			cp := *v
+			out[k] = &cp
+		}
+	}
+	return out
+}
+
+// DeleteFallbackRule removes any per-route fallback configuration for route.
+func (h *Hub) DeleteFallbackRule(route string) {
+	h.mu.Lock()
+	delete(h.fallbackRules, route)
+	h.mu.Unlock()
+}
+
+// resolveFallbackRule returns the effective fallback rule for route, falling back
+// to an implicit "last_valid" rule if global fallback is enabled and no route rule exists.
+func (h *Hub) resolveFallbackRule(route string) *FallbackRule {
+	h.mu.RLock()
+	r, ok := h.fallbackRules[route]
+	var cp FallbackRule
+	if ok && r != nil {
+		cp = *r
+	}
+	h.mu.RUnlock()
+
+	if ok && r != nil {
+		return &cp
+	}
+	if h.IsFallbackEnabled() {
+		return &FallbackRule{
+			Route:   route,
+			Enabled: true,
+			Mode:    "last_valid",
+		}
+	}
+	return nil
 }

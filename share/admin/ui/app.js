@@ -41,8 +41,7 @@
     reqMethodFilter: document.getElementById('reqMethodFilter'),
     toggleCaptureBtn: document.getElementById('toggleCaptureBtn'),
     captureBtnLabel: document.getElementById('captureBtnLabel'),
-    toggleFallbackBtn: document.getElementById('toggleFallbackBtn'),
-    fallbackBtnLabel: document.getElementById('fallbackBtnLabel'),
+    fallbackSummaryBadge: document.getElementById('fallbackSummaryBadge'),
     refreshReqsBtn: document.getElementById('refreshReqsBtn'),
     clearReqsBtn: document.getElementById('clearReqsBtn'),
     requestsList: document.getElementById('requestsList'),
@@ -63,6 +62,7 @@
     detailErrorMsg: document.getElementById('detailErrorMsg'),
     replayBtn: document.getElementById('replayBtn'),
     editReplayBtn: document.getElementById('editReplayBtn'),
+    configRouteFallbackBtn: document.getElementById('configRouteFallbackBtn'),
     reqSizeTag: document.getElementById('reqSizeTag'),
     respSizeTag: document.getElementById('respSizeTag'),
     reqHeadersTitle: document.getElementById('reqHeadersTitle'),
@@ -106,6 +106,21 @@
     replayHeadersInput: document.getElementById('replayHeadersInput'),
     replayBodyInput: document.getElementById('replayBodyInput'),
 
+    fallbackDialog: document.getElementById('fallbackDialog'),
+    fallbackForm: document.getElementById('fallbackForm'),
+    fbRouteDisplay: document.getElementById('fbRouteDisplay'),
+    fbEnabledInput: document.getElementById('fbEnabledInput'),
+    fbModeInput: document.getElementById('fbModeInput'),
+    fbCustomFields: document.getElementById('fbCustomFields'),
+    fbModbusValueInput: document.getElementById('fbModbusValueInput'),
+    fbHttpStatusInput: document.getElementById('fbHttpStatusInput'),
+    fbHttpContentTypeInput: document.getElementById('fbHttpContentTypeInput'),
+    fbHttpBodyInput: document.getElementById('fbHttpBodyInput'),
+    fbCloseBtn: document.getElementById('fbCloseBtn'),
+    fbCancelBtn: document.getElementById('fbCancelBtn'),
+    fbDeleteBtn: document.getElementById('fbDeleteBtn'),
+    fbSaveBtn: document.getElementById('fbSaveBtn'),
+
     toastContainer: document.getElementById('toastContainer')
   };
 
@@ -121,8 +136,9 @@
   // HTTP Inspector state
   let capturedList = [];
   let captureEnabled = true;
-  let fallbackEnabled = true;
+  let fallbackRules = {};
   let cachedResponsesCount = 0;
+  let activeFallbackRoute = '';
   let selectedExchange = null;
   let reqPrettyMode = true;
   let respPrettyMode = true;
@@ -480,7 +496,7 @@
 
     if (filtered.length === 0) {
       const msg = tunnels.length === 0 ? 'No active tunnels configured' : 'No matching tunnels found';
-      elements.tunnelsBody.innerHTML = `<tr><td colspan="7" class="empty-state">${msg}</td></tr>`;
+      elements.tunnelsBody.innerHTML = `<tr><td colspan="8" class="empty-state">${msg}</td></tr>`;
       return;
     }
 
@@ -488,6 +504,16 @@
       let typeClass = 'type-forward';
       if (t.type === 'reverse') typeClass = 'type-reverse';
       if (t.type === 'socks') typeClass = 'type-socks';
+
+      const routeKey = t.route || t.id;
+      const fb = t.fallback || fallbackRules[routeKey];
+      const fbOn = Boolean(fb && fb.enabled);
+      let fbLabel = 'OFF';
+      if (fbOn) {
+        if (fb.mode === 'zero') fbLabel = 'ON · 0';
+        else if (fb.mode === 'custom') fbLabel = `ON · ${fb.modbusValue || 'CUSTOM'}`;
+        else fbLabel = 'ON · CACHE';
+      }
 
       return `
         <tr>
@@ -498,9 +524,22 @@
           <td><span class="mono">${escapeHtml(t.remote || '-')}</span></td>
           <td><span class="mono tabular">${t.activeConns || 0}</span></td>
           <td><span class="mono tabular">${formatBytes(t.bytesSent)} / ${formatBytes(t.bytesRecv)}</span></td>
+          <td>
+            <button type="button" class="fallback-pill${fbOn ? ' is-on' : ''}" data-fb-route="${escapeHtml(routeKey)}" title="Configure offline fallback for ${escapeHtml(routeKey)}">
+              ${escapeHtml(fbLabel)}
+            </button>
+          </td>
         </tr>
       `;
     }).join('');
+
+    elements.tunnelsBody.querySelectorAll('[data-fb-route]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const route = btn.getAttribute('data-fb-route');
+        const tunnel = tunnels.find(x => (x.route || x.id) === route);
+        openFallbackDialog(route, (tunnel && tunnel.fallback) || fallbackRules[route]);
+      });
+    });
   }
 
   function renderSessions(data) {
@@ -577,11 +616,11 @@
       if (!res.ok) return;
       const data = await res.json();
       captureEnabled = Boolean(data.capturing);
-      fallbackEnabled = Boolean(data.fallbackEnabled);
+      fallbackRules = data.fallbackRules || {};
       cachedResponsesCount = data.cachedResponses || 0;
       capturedList = data.requests || [];
       updateCaptureButton();
-      updateFallbackButton();
+      updateFallbackSummary();
       elements.tabInspectorCount.textContent = capturedList.length;
       renderRequestsList();
     } catch (_) {
@@ -594,29 +633,94 @@
     elements.captureBtnLabel.textContent = captureEnabled ? 'Capturing' : 'Paused';
   }
 
-  function updateFallbackButton() {
-    elements.toggleFallbackBtn.classList.toggle('active', fallbackEnabled);
-    elements.fallbackBtnLabel.textContent = `Fallback: ${fallbackEnabled ? 'ON' : 'OFF'} (${cachedResponsesCount})`;
+  function updateFallbackSummary() {
+    const activeCount = Object.values(fallbackRules).filter(r => r && r.enabled).length;
+    elements.fallbackSummaryBadge.textContent = `Fallback Rules: ${activeCount} \u00b7 Cached: ${cachedResponsesCount}`;
   }
 
-  elements.toggleFallbackBtn.addEventListener('click', async () => {
+  function updateFallbackModalVisibility() {
+    elements.fbCustomFields.style.display = elements.fbModeInput.value === 'custom' ? 'flex' : 'none';
+  }
+
+  function openFallbackDialog(route, existingRule) {
+    activeFallbackRoute = route;
+    elements.fbRouteDisplay.textContent = `Route: ${route}`;
+    const rule = existingRule || fallbackRules[route];
+    elements.fbEnabledInput.checked = rule ? Boolean(rule.enabled) : true;
+    elements.fbModeInput.value = (rule && rule.mode) || 'last_valid';
+    elements.fbModbusValueInput.value = (rule && rule.modbusValue) || '0';
+    elements.fbHttpStatusInput.value = (rule && rule.httpStatusCode) || 200;
+    elements.fbHttpContentTypeInput.value = (rule && rule.httpContentType) || 'application/json';
+    elements.fbHttpBodyInput.value = (rule && rule.httpBody) || '{"value":0}';
+    elements.fbDeleteBtn.style.display = rule ? 'inline-flex' : 'none';
+    updateFallbackModalVisibility();
+    elements.fallbackDialog.showModal();
+  }
+
+  elements.fbModeInput.addEventListener('change', updateFallbackModalVisibility);
+  elements.fbCloseBtn.addEventListener('click', () => elements.fallbackDialog.close());
+  elements.fbCancelBtn.addEventListener('click', () => elements.fallbackDialog.close());
+
+  elements.fbDeleteBtn.addEventListener('click', async () => {
+    if (!activeFallbackRoute) return;
     try {
-      const next = !fallbackEnabled;
-      const res = await fetch('/api/v1/requests/fallback', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ enabled: next })
+      const res = await fetch(`/api/v1/fallback/rules?route=${encodeURIComponent(activeFallbackRoute)}`, {
+        method: 'DELETE'
       });
       if (res.ok) {
-        const payload = await res.json();
-        fallbackEnabled = Boolean(payload.fallbackEnabled);
-        cachedResponsesCount = payload.cachedResponses || 0;
-        updateFallbackButton();
-        showToast(next ? 'Offline fallback cache enabled' : 'Offline fallback cache disabled', 'success');
+        delete fallbackRules[activeFallbackRoute];
+        elements.fallbackDialog.close();
+        updateFallbackSummary();
+        fetchStatus();
+        showToast(`Fallback rule removed for ${activeFallbackRoute}`, 'success');
       }
-    } catch (e) {
-      showToast('Failed to toggle fallback cache', 'error');
+    } catch (_) {
+      showToast('Failed to remove fallback rule', 'error');
     }
+  });
+
+  elements.fallbackForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!activeFallbackRoute) return;
+
+    const payload = {
+      route: activeFallbackRoute,
+      enabled: elements.fbEnabledInput.checked,
+      mode: elements.fbModeInput.value,
+      modbusValue: elements.fbModbusValueInput.value.trim(),
+      httpStatusCode: Number(elements.fbHttpStatusInput.value) || 200,
+      httpContentType: elements.fbHttpContentTypeInput.value.trim() || 'application/json',
+      httpBody: elements.fbHttpBodyInput.value
+    };
+
+    try {
+      elements.fbSaveBtn.disabled = true;
+      const res = await fetch('/api/v1/fallback/rules', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (!res.ok) {
+        const msg = await res.text();
+        showToast(msg || 'Failed to save fallback rule', 'error');
+        return;
+      }
+      const saved = await res.json();
+      fallbackRules[saved.route] = saved;
+      elements.fallbackDialog.close();
+      updateFallbackSummary();
+      fetchStatus();
+      showToast(`Fallback ${saved.enabled ? 'enabled' : 'disabled'} (${saved.mode}) for ${saved.route}`, 'success');
+    } catch (_) {
+      showToast('Failed to save fallback rule', 'error');
+    } finally {
+      elements.fbSaveBtn.disabled = false;
+    }
+  });
+
+  elements.configRouteFallbackBtn.addEventListener('click', () => {
+    if (!selectedExchange || !selectedExchange.tunnel) return;
+    openFallbackDialog(selectedExchange.tunnel, fallbackRules[selectedExchange.tunnel]);
   });
 
   elements.toggleCaptureBtn.addEventListener('click', async () => {

@@ -12,6 +12,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -38,6 +39,17 @@ var httpMethods = []string{
 }
 
 var errStreamAborted = errors.New("inspection stream aborted")
+
+// FallbackRule configures per-route offline fallback behavior when the target host is unreachable.
+type FallbackRule struct {
+	Route           string `json:"route"`
+	Enabled         bool   `json:"enabled"`
+	Mode            string `json:"mode"` // "last_valid", "zero", "custom"
+	ModbusValue     string `json:"modbusValue,omitempty"`
+	HTTPStatusCode  int    `json:"httpStatusCode,omitempty"`
+	HTTPContentType string `json:"httpContentType,omitempty"`
+	HTTPBody        string `json:"httpBody,omitempty"`
+}
 
 // fallbackEntry stores the last valid response for offline fallback serving.
 type fallbackEntry struct {
@@ -698,11 +710,50 @@ func (h *Hub) handleHTTPErrorFallback(user, direction, tunnelLabel, targetAddr s
 		path = "/"
 	}
 
-	if h.IsFallbackEnabled() {
-		if entry := h.getFallback(httpCacheKey(tunnelLabel, req.Method, path)); entry != nil {
-			if writeErr := writeCachedHTTPResponse(src, entry); writeErr == nil {
+	if rule := h.resolveFallbackRule(tunnelLabel); rule != nil && rule.Enabled {
+		var entry *fallbackEntry
+		fbTag := "cached"
+		switch rule.Mode {
+		case "zero":
+			fbTag = "zero"
+			raw := []byte(`{"value":0}`)
+			entry = &fallbackEntry{
+				Protocol:   "http",
+				StatusCode: http.StatusOK,
+				Status:     "200 OK",
+				Headers:    map[string][]string{"Content-Type": {"application/json"}},
+				RawBody:    raw,
+				BodyText:   string(raw),
+				BodySize:   int64(len(raw)),
+			}
+		case "custom":
+			fbTag = "custom"
+			code := rule.HTTPStatusCode
+			if code <= 0 {
+				code = http.StatusOK
+			}
+			ct := strings.TrimSpace(rule.HTTPContentType)
+			if ct == "" {
+				ct = "application/json"
+			}
+			raw := []byte(rule.HTTPBody)
+			entry = &fallbackEntry{
+				Protocol:   "http",
+				StatusCode: code,
+				Status:     fmt.Sprintf("%d %s", code, http.StatusText(code)),
+				Headers:    map[string][]string{"Content-Type": {ct}},
+				RawBody:    raw,
+				BodyText:   rule.HTTPBody,
+				BodySize:   int64(len(raw)),
+			}
+		default:
+			entry = h.getFallback(httpCacheKey(tunnelLabel, req.Method, path))
+		}
+
+		if entry != nil {
+			if writeErr := writeCachedHTTPResponse(src, entry, fbTag); writeErr == nil {
 				respHdr := cloneHeader(http.Header(entry.Headers))
-				respHdr["X-Chisel-Fallback"] = []string{"cached"}
+				respHdr["X-Chisel-Fallback"] = []string{fbTag}
 				h.AddExchange(&HTTPExchange{
 					Timestamp:       reqStart,
 					User:            user,
@@ -756,7 +807,7 @@ func (h *Hub) handleHTTPErrorFallback(user, direction, tunnelLabel, targetAddr s
 	})
 }
 
-func writeCachedHTTPResponse(w io.Writer, entry *fallbackEntry) error {
+func writeCachedHTTPResponse(w io.Writer, entry *fallbackEntry, fallbackTag string) error {
 	var buf bytes.Buffer
 	statusLine := entry.Status
 	if statusLine == "" {
@@ -771,12 +822,139 @@ func writeCachedHTTPResponse(w io.Writer, entry *fallbackEntry) error {
 			fmt.Fprintf(&buf, "%s: %s\r\n", k, v)
 		}
 	}
-	buf.WriteString("X-Chisel-Fallback: cached\r\n")
+	if fallbackTag == "" {
+		fallbackTag = "cached"
+	}
+	fmt.Fprintf(&buf, "X-Chisel-Fallback: %s\r\n", fallbackTag)
 	fmt.Fprintf(&buf, "Content-Length: %d\r\n", len(entry.RawBody))
 	buf.WriteString("Connection: close\r\n\r\n")
 	buf.Write(entry.RawBody)
 	_, err := w.Write(buf.Bytes())
 	return err
+}
+
+func wrapModbusPDU(reqFrame, data []byte) []byte {
+	byteCount := len(data)
+	reply := make([]byte, 9+byteCount)
+	reply[0] = reqFrame[0]
+	reply[1] = reqFrame[1]
+	reply[2] = 0x00
+	reply[3] = 0x00
+	binary.BigEndian.PutUint16(reply[4:6], uint16(3+byteCount))
+	reply[6] = reqFrame[6]
+	reply[7] = reqFrame[7]
+	reply[8] = byte(byteCount)
+	copy(reply[9:], data)
+	return reply
+}
+
+func parseHexByteString(s string) ([]byte, bool) {
+	clean := strings.TrimSpace(s)
+	if len(clean) >= 4 && strings.EqualFold(clean[:4], "hex:") {
+		clean = clean[4:]
+	} else {
+		// Auto-detect spaced hex byte pairs like "00 00 00 00"
+		fields := strings.Fields(strings.ReplaceAll(clean, ",", " "))
+		if len(fields) == 0 {
+			return nil, false
+		}
+		for _, f := range fields {
+			if len(f) != 2 {
+				return nil, false
+			}
+			if _, err := hex.DecodeString(f); err != nil {
+				return nil, false
+			}
+		}
+		clean = strings.Join(fields, "")
+	}
+	clean = strings.NewReplacer(" ", "", "\t", "", "\n", "", "\r", "", ":", "", ",", "").Replace(clean)
+	if clean == "" || len(clean)%2 != 0 {
+		return nil, false
+	}
+	b, err := hex.DecodeString(clean)
+	if err != nil {
+		return nil, false
+	}
+	return b, true
+}
+
+func buildModbusFallbackFrame(reqFrame []byte, mode, customVal string) ([]byte, bool) {
+	if len(reqFrame) < 12 {
+		return nil, false
+	}
+	fc := reqFrame[7]
+	qty := int(binary.BigEndian.Uint16(reqFrame[10:12]))
+	var byteCount int
+	switch fc {
+	case 1, 2:
+		byteCount = (qty + 7) / 8
+	case 3, 4:
+		byteCount = qty * 2
+	default:
+		return nil, false
+	}
+	if byteCount <= 0 || byteCount > 250 {
+		return nil, false
+	}
+
+	if mode == "zero" || strings.TrimSpace(customVal) == "" {
+		return wrapModbusPDU(reqFrame, make([]byte, byteCount)), true
+	}
+
+	if rawHex, ok := parseHexByteString(customVal); ok {
+		if len(rawHex) >= 8 && rawHex[2] == 0x00 && rawHex[3] == 0x00 && len(rawHex)-6 == int(binary.BigEndian.Uint16(rawHex[4:6])) {
+			reply := make([]byte, len(rawHex))
+			copy(reply, rawHex)
+			reply[0] = reqFrame[0]
+			reply[1] = reqFrame[1]
+			return reply, true
+		}
+		data := make([]byte, byteCount)
+		copy(data, rawHex)
+		return wrapModbusPDU(reqFrame, data), true
+	}
+
+	parts := strings.FieldsFunc(customVal, func(r rune) bool {
+		return r == ',' || r == ' ' || r == '\t' || r == '\n'
+	})
+	var nums []int64
+	for _, p := range parts {
+		v, err := strconv.ParseInt(strings.TrimSpace(p), 0, 64)
+		if err != nil {
+			return nil, false
+		}
+		nums = append(nums, v)
+	}
+	if len(nums) == 0 {
+		return wrapModbusPDU(reqFrame, make([]byte, byteCount)), true
+	}
+
+	data := make([]byte, byteCount)
+	if (fc == 3 || fc == 4) && len(nums) == 1 && qty == 2 {
+		binary.BigEndian.PutUint32(data[0:4], uint32(int32(nums[0])))
+		return wrapModbusPDU(reqFrame, data), true
+	}
+	if fc == 3 || fc == 4 {
+		for i, v := range nums {
+			off := i * 2
+			if off+2 > len(data) {
+				break
+			}
+			binary.BigEndian.PutUint16(data[off:off+2], uint16(int16(v)))
+		}
+		return wrapModbusPDU(reqFrame, data), true
+	}
+	// Coils / discrete inputs: treat each number as non-zero = 1 bit
+	for i, v := range nums {
+		if i >= qty {
+			break
+		}
+		if v != 0 {
+			data[i/8] |= 1 << uint(i%8)
+		}
+	}
+	return wrapModbusPDU(reqFrame, data), true
 }
 
 func (h *Hub) handleModbusErrorFallback(user, direction, tunnelLabel, targetAddr string, prefix []byte, src io.ReadWriteCloser, errText string) {
@@ -798,13 +976,26 @@ func (h *Hub) handleModbusErrorFallback(user, direction, tunnelLabel, targetAddr
 		reqHex := formatHexBytes(reqFrame)
 		reqHeaders, reqParsed := parseModbusRequest(reqFrame)
 
-		if h.IsFallbackEnabled() {
-			if entry := h.getFallback(modbusCacheKey(tunnelLabel, reqFrame)); entry != nil && len(entry.RawFrame) >= 8 {
-				reply := make([]byte, len(entry.RawFrame))
-				copy(reply, entry.RawFrame)
-				reply[0] = reqFrame[0]
-				reply[1] = reqFrame[1]
+		if rule := h.resolveFallbackRule(tunnelLabel); rule != nil && rule.Enabled {
+			var reply []byte
+			var statusLabel string
+			switch rule.Mode {
+			case "zero", "custom":
+				if built, ok := buildModbusFallbackFrame(reqFrame, rule.Mode, rule.ModbusValue); ok {
+					reply = built
+					statusLabel = "200 Fallback (" + rule.Mode + ")"
+				}
+			default:
+				if entry := h.getFallback(modbusCacheKey(tunnelLabel, reqFrame)); entry != nil && len(entry.RawFrame) >= 8 {
+					reply = make([]byte, len(entry.RawFrame))
+					copy(reply, entry.RawFrame)
+					reply[0] = reqFrame[0]
+					reply[1] = reqFrame[1]
+					statusLabel = "200 Cached Fallback"
+				}
+			}
 
+			if len(reply) >= 8 {
 				if _, writeErr := src.Write(reply); writeErr == nil {
 					respHeaders, respParsed := parseModbusResponse(reqFrame, reply)
 					h.AddExchange(&HTTPExchange{
@@ -823,7 +1014,7 @@ func (h *Hub) handleModbusErrorFallback(user, direction, tunnelLabel, targetAddr
 						ReqBody:         reqHex,
 						ReqBodySize:     int64(len(reqFrame)),
 						StatusCode:      200,
-						Status:          "200 Cached Fallback",
+						Status:          statusLabel,
 						RespHeaders:     respHeaders,
 						RespParsed:      respParsed,
 						RespBody:        formatHexBytes(reply),

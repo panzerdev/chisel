@@ -336,6 +336,29 @@ func TestInspectorAPIRoutesAndReplay(t *testing.T) {
 	if fbDelRec.Code != http.StatusOK {
 		t.Fatalf("DELETE /api/v1/requests/fallback failed: %d", fbDelRec.Code)
 	}
+
+	// Verify /api/v1/fallback/rules POST, GET, DELETE
+	rulePayload := `{"route":"R:10014=>192.168.178.66:502","enabled":true,"mode":"zero"}`
+	rulePostReq := httptest.NewRequest(http.MethodPost, "/api/v1/fallback/rules", strings.NewReader(rulePayload))
+	rulePostRec := httptest.NewRecorder()
+	mux.ServeHTTP(rulePostRec, rulePostReq)
+	if rulePostRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/fallback/rules failed: %d %s", rulePostRec.Code, rulePostRec.Body.String())
+	}
+
+	ruleGetReq := httptest.NewRequest(http.MethodGet, "/api/v1/fallback/rules", nil)
+	ruleGetRec := httptest.NewRecorder()
+	mux.ServeHTTP(ruleGetRec, ruleGetReq)
+	if ruleGetRec.Code != http.StatusOK || !strings.Contains(ruleGetRec.Body.String(), "192.168.178.66:502") {
+		t.Fatalf("GET /api/v1/fallback/rules unexpected: %d %s", ruleGetRec.Code, ruleGetRec.Body.String())
+	}
+
+	ruleDelReq := httptest.NewRequest(http.MethodDelete, "/api/v1/fallback/rules?route=R:10014%3D%3E192.168.178.66:502", nil)
+	ruleDelRec := httptest.NewRecorder()
+	mux.ServeHTTP(ruleDelRec, ruleDelReq)
+	if ruleDelRec.Code != http.StatusOK || hub.GetFallbackRule("R:10014=>192.168.178.66:502") != nil {
+		t.Fatalf("DELETE /api/v1/fallback/rules failed: %d", ruleDelRec.Code)
+	}
 }
 
 func TestInspectorHTTPFallbackCacheOnUnreachableTarget(t *testing.T) {
@@ -398,7 +421,12 @@ func TestInspectorHTTPFallbackCacheOnUnreachableTarget(t *testing.T) {
 		t.Fatalf("expected 1 cached fallback response, got %d", hub.FallbackCacheCount())
 	}
 
-	// 2. Simulate unreachable target host with fallback enabled
+	// 2. Simulate unreachable target host with per-route fallback enabled
+	hub.SetFallbackRule(FallbackRule{
+		Route:   tunnelLabel,
+		Enabled: true,
+		Mode:    "last_valid",
+	})
 	dialErr := errors.New(`ssh: rejected: connect failed ("dial tcp 192.168.178.25:80: connect: no route to host")`)
 	errClient, errSrc := net.Pipe()
 	var errWG sync.WaitGroup
@@ -431,8 +459,12 @@ func TestInspectorHTTPFallbackCacheOnUnreachableTarget(t *testing.T) {
 		t.Fatalf("unexpected fallback exchange summary: %+v", summaries[0])
 	}
 
-	// 3. Disable fallback -> returns no cached body and records 502 error
-	hub.SetFallbackEnabled(false)
+	// 3. Disable per-route fallback -> returns no cached body and records 502 error
+	hub.SetFallbackRule(FallbackRule{
+		Route:   tunnelLabel,
+		Enabled: false,
+		Mode:    "last_valid",
+	})
 	errClient2, errSrc2 := net.Pipe()
 	errWG.Add(1)
 	go func() {
@@ -509,7 +541,12 @@ func TestInspectorModbusTCPCaptureAndFallback(t *testing.T) {
 		t.Fatalf("expected 1 cached modbus response, got %d", hub.FallbackCacheCount())
 	}
 
-	// 2. Simulate unreachable 192.168.178.25:502 with new TxID 0x0042
+	// 2. Enable per-route fallback and simulate unreachable 192.168.178.25:502 with new TxID 0x0042
+	hub.SetFallbackRule(FallbackRule{
+		Route:   tunnelLabel,
+		Enabled: true,
+		Mode:    "last_valid",
+	})
 	dialErr := errors.New(`ssh: rejected: connect failed ("dial tcp 192.168.178.25:502: connect: no route to host")`)
 	mbReq2 := []byte{0x00, 0x42, 0x00, 0x00, 0x00, 0x06, 0x01, 0x03, 0x00, 0x00, 0x00, 0x02}
 
@@ -575,5 +612,102 @@ func TestInspectorModbusTCPCaptureAndFallback(t *testing.T) {
 	}
 	if !strings.Contains(cachedEx.RespParsed, "0x1234 | uint16=4660") {
 		t.Fatalf("expected parsed registers on cached fallback, got %q", cachedEx.RespParsed)
+	}
+}
+
+func TestInspectorModbusZeroAndCustomFallback(t *testing.T) {
+	hub := NewHub("server", "1.0.0-test", "go1.25")
+	routeZero := "R:10014=>192.168.178.66:502"
+	routeOther := "R:10015=>192.168.178.67:502"
+	targetAddr := "127.0.0.1:10014"
+	dialErr := errors.New(`ssh: rejected: connect failed ("dial tcp 192.168.178.66:502: connect: no route to host")`)
+
+	// 1. Configure "zero" mode on routeZero with cold cache (no prior live traffic)
+	hub.SetFallbackRule(FallbackRule{
+		Route:   routeZero,
+		Enabled: true,
+		Mode:    "zero",
+	})
+
+	// Request 2 holding registers starting at addr 30775 (0x7837), TxID 0x0009
+	mbReq := []byte{0x00, 0x09, 0x00, 0x00, 0x00, 0x06, 0x01, 0x03, 0x78, 0x37, 0x00, 0x02}
+	errClient, errSrc := net.Pipe()
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer errSrc.Close()
+		hub.HandleStreamErrorForUser("tino")("inbound", routeZero, targetAddr, pipeSide{errSrc}, dialErr)
+	}()
+
+	if _, err := errClient.Write(mbReq); err != nil {
+		t.Fatalf("write mbReq: %v", err)
+	}
+	zeroResp, err := readModbusFrame(errClient)
+	if err != nil {
+		t.Fatalf("read zero fallback resp: %v", err)
+	}
+	_ = errClient.Close()
+	wg.Wait()
+
+	// Expect TxID=0x0009, Proto=0x0000, Len=7, Unit=1, FC=3, ByteCount=4, Data=00 00 00 00
+	wantZero := []byte{0x00, 0x09, 0x00, 0x00, 0x00, 0x07, 0x01, 0x03, 0x04, 0x00, 0x00, 0x00, 0x00}
+	if !bytes.Equal(zeroResp, wantZero) {
+		t.Fatalf("expected zero fallback %x, got %x", wantZero, zeroResp)
+	}
+
+	// 2. Configure "custom" mode with "0, 250" on routeZero
+	hub.SetFallbackRule(FallbackRule{
+		Route:       routeZero,
+		Enabled:     true,
+		Mode:        "custom",
+		ModbusValue: "0, 250",
+	})
+
+	mbReqCustom := []byte{0x00, 0x0A, 0x00, 0x00, 0x00, 0x06, 0x01, 0x03, 0x78, 0x37, 0x00, 0x02}
+	errClient2, errSrc2 := net.Pipe()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer errSrc2.Close()
+		hub.HandleStreamErrorForUser("tino")("inbound", routeZero, targetAddr, pipeSide{errSrc2}, dialErr)
+	}()
+
+	if _, err := errClient2.Write(mbReqCustom); err != nil {
+		t.Fatalf("write mbReqCustom: %v", err)
+	}
+	customResp, err := readModbusFrame(errClient2)
+	if err != nil {
+		t.Fatalf("read custom fallback resp: %v", err)
+	}
+	_ = errClient2.Close()
+	wg.Wait()
+
+	// Expect Reg0=0 (0x0000), Reg1=250 (0x00FA)
+	wantCustom := []byte{0x00, 0x0A, 0x00, 0x00, 0x00, 0x07, 0x01, 0x03, 0x04, 0x00, 0x00, 0x00, 0xFA}
+	if !bytes.Equal(customResp, wantCustom) {
+		t.Fatalf("expected custom fallback %x, got %x", wantCustom, customResp)
+	}
+
+	// 3. Unconfigured routeOther must NOT receive a fallback response
+	errClient3, errSrc3 := net.Pipe()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer errSrc3.Close()
+		hub.HandleStreamErrorForUser("tino")("inbound", routeOther, "127.0.0.1:10015", pipeSide{errSrc3}, dialErr)
+	}()
+	if _, err := errClient3.Write(mbReq); err != nil {
+		t.Fatalf("write routeOther: %v", err)
+	}
+	if _, err := readModbusFrame(errClient3); err == nil {
+		t.Fatalf("expected EOF on unconfigured routeOther")
+	}
+	_ = errClient3.Close()
+	wg.Wait()
+
+	latest := hub.GetExchangeSummaries()[0]
+	if latest.ServedFromCache || latest.StatusCode != 502 {
+		t.Fatalf("expected uncached 502 on unconfigured route, got %+v", latest)
 	}
 }

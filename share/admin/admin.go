@@ -115,6 +115,7 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/requests", s.handleRequests)
 	mux.HandleFunc("/api/v1/requests/capture", s.handleRequestsCapture)
 	mux.HandleFunc("/api/v1/requests/fallback", s.handleRequestsFallback)
+	mux.HandleFunc("/api/v1/fallback/rules", s.handleFallbackRules)
 	mux.HandleFunc("/api/v1/requests/", s.handleRequestDetail)
 	mux.HandleFunc("/api/v1/reconnect", s.handleReconnect)
 	mux.HandleFunc("/api/v1/events", s.handleEvents)
@@ -207,14 +208,16 @@ func (s *Server) handleRequests(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		resp := struct {
-			Capturing       bool                  `json:"capturing"`
-			FallbackEnabled bool                  `json:"fallbackEnabled"`
-			CachedResponses int                   `json:"cachedResponses"`
-			Requests        []HTTPExchangeSummary `json:"requests"`
+			Capturing       bool                     `json:"capturing"`
+			FallbackEnabled bool                     `json:"fallbackEnabled"`
+			CachedResponses int                      `json:"cachedResponses"`
+			FallbackRules   map[string]*FallbackRule `json:"fallbackRules"`
+			Requests        []HTTPExchangeSummary    `json:"requests"`
 		}{
 			Capturing:       s.hub.IsCaptureEnabled(),
 			FallbackEnabled: s.hub.IsFallbackEnabled(),
 			CachedResponses: s.hub.FallbackCacheCount(),
+			FallbackRules:   s.hub.GetAllFallbackRules(),
 			Requests:        s.hub.GetExchangeSummaries(),
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -248,6 +251,43 @@ func (s *Server) handleRequestsFallback(w http.ResponseWriter, r *http.Request) 
 		s.hub.ClearFallbackCache()
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"cleared"}`))
+	default:
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleFallbackRules(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"rules":           s.hub.GetAllFallbackRules(),
+			"cachedResponses": s.hub.FallbackCacheCount(),
+		})
+	case http.MethodPost, http.MethodPut:
+		var rule FallbackRule
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&rule); err != nil {
+			http.Error(w, "Invalid JSON payload", http.StatusBadRequest)
+			return
+		}
+		rule.Route = strings.TrimSpace(rule.Route)
+		if rule.Route == "" {
+			http.Error(w, "Route is required", http.StatusBadRequest)
+			return
+		}
+		s.hub.SetFallbackRule(rule)
+		saved := s.hub.GetFallbackRule(rule.Route)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(saved)
+	case http.MethodDelete:
+		route := strings.TrimSpace(r.URL.Query().Get("route"))
+		if route == "" {
+			http.Error(w, "Missing route query parameter", http.StatusBadRequest)
+			return
+		}
+		s.hub.DeleteFallbackRule(route)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"deleted"}`))
 	default:
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 	}

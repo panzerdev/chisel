@@ -171,10 +171,11 @@
                   <th>Remote Destination</th>
                   <th>Active Conns</th>
                   <th>Traffic (Sent / Recv)</th>
+                  <th>Fallback</th>
                 </tr>
               </thead>
               <tbody id="tunnelsBody">
-                <tr><td colspan="7" class="empty-state">Loading tunnels...</td></tr>
+                <tr><td colspan="8" class="empty-state">Loading tunnels...</td></tr>
               </tbody>
             </table>
           </div>
@@ -243,10 +244,7 @@
                 <option value="MODBUS">MODBUS</option>
                 <option value="TCP">TCP</option>
               </select>
-              <button class="btn btn-sm btn-fallback active" id="toggleFallbackBtn" type="button" title="Serve last valid cached response when target host is unreachable">
-                <span class="capture-dot" aria-hidden="true"></span>
-                <span id="fallbackBtnLabel">Fallback: ON (0)</span>
-              </button>
+              <span class="badge badge-pill tabular" id="fallbackSummaryBadge" title="Configured per-route fallback rules & cached responses">Fallback Rules: 0 &middot; Cached: 0</span>
               <button class="btn btn-sm btn-capture active" id="toggleCaptureBtn" type="button" title="Toggle traffic inspection">
                 <span class="capture-dot" aria-hidden="true"></span>
                 <span id="captureBtnLabel">Capturing</span>
@@ -289,6 +287,7 @@
                       Replay
                     </button>
                     <button class="btn btn-sm" id="editReplayBtn" type="button">Edit &amp; Replay</button>
+                    <button class="btn btn-sm" id="configRouteFallbackBtn" type="button" title="Configure offline fallback for this tunnel route">Fallback</button>
                   </div>
                 </div>
 
@@ -468,6 +467,62 @@
       <div class="modal-footer">
         <button type="button" class="btn btn-sm" id="replayCancelBtn">Cancel</button>
         <button type="submit" class="btn btn-sm btn-action" id="replaySendBtn">Send Replay</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native Per-Route Fallback Configuration Dialog -->
+  <dialog id="fallbackDialog" class="modal-dialog modal-lg" aria-labelledby="fallbackDialogTitle">
+    <form id="fallbackForm" class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h3 id="fallbackDialogTitle">Route Offline Fallback</h3>
+          <p class="modal-subtitle" id="fbRouteDisplay">Route: -</p>
+        </div>
+        <button type="button" class="btn btn-xs" id="fbCloseBtn" aria-label="Close dialog">&times;</button>
+      </div>
+      <div class="modal-form-body">
+        <label class="checkbox-row">
+          <input type="checkbox" id="fbEnabledInput">
+          <span>Enable automatic fallback response when target host is unreachable</span>
+        </label>
+
+        <div class="form-field">
+          <label for="fbModeInput">Fallback Mode</label>
+          <select id="fbModeInput" class="input-control">
+            <option value="last_valid">Last Valid Cached Response (auto-updated from live traffic)</option>
+            <option value="zero">Zero Value (0 W / all-zero Modbus registers or {"value":0})</option>
+            <option value="custom">Custom Static Fallback Value</option>
+          </select>
+        </div>
+
+        <div id="fbCustomFields" class="fb-custom-fields" style="display: none;">
+          <div class="form-field">
+            <label for="fbModbusValueInput">Modbus Fallback Value <span class="label-hint">(decimal e.g. <code>0</code>, <code>0, 250</code>, or hex e.g. <code>hex:00000000</code>)</span></label>
+            <input type="text" id="fbModbusValueInput" class="input-control mono" placeholder="0">
+          </div>
+
+          <div class="form-row-split">
+            <div class="form-field form-field-method">
+              <label for="fbHttpStatusInput">HTTP Status</label>
+              <input type="number" id="fbHttpStatusInput" class="input-control mono" value="200" min="100" max="599">
+            </div>
+            <div class="form-field form-field-path">
+              <label for="fbHttpContentTypeInput">HTTP Content-Type</label>
+              <input type="text" id="fbHttpContentTypeInput" class="input-control mono" value="application/json">
+            </div>
+          </div>
+
+          <div class="form-field">
+            <label for="fbHttpBodyInput">HTTP Fallback Body</label>
+            <textarea id="fbHttpBodyInput" class="input-control mono" rows="4" spellcheck="false" placeholder='{"power": 0, "status": "standby"}'></textarea>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-sm btn-danger" id="fbDeleteBtn" style="margin-right: auto; display: none;">Remove Rule</button>
+        <button type="button" class="btn btn-sm" id="fbCancelBtn">Cancel</button>
+        <button type="submit" class="btn btn-sm btn-action" id="fbSaveBtn">Save Rule</button>
       </div>
     </form>
   </dialog>

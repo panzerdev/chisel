@@ -395,6 +395,7 @@ func (c *Client) GetClientState() *admin.ClientState {
 		}
 		tunnels = append(tunnels, &admin.TunnelInfo{
 			ID:          r.String(),
+			Route:       r.String(),
 			User:        authUser,
 			Type:        tType,
 			Local:       r.LocalHost + ":" + r.LocalPort,
