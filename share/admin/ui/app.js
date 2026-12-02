@@ -122,6 +122,7 @@
     ovFcInput: document.getElementById('ovFcInput'),
     ovAddrInput: document.getElementById('ovAddrInput'),
     ovQtyInput: document.getElementById('ovQtyInput'),
+    ovRegIndexInput: document.getElementById('ovRegIndexInput'),
     ovValueInput: document.getElementById('ovValueInput'),
     ovLabelInput: document.getElementById('ovLabelInput'),
     addOverrideRowBtn: document.getElementById('addOverrideRowBtn'),
@@ -663,12 +664,14 @@
       const unitTxt = ov.unitId < 0 ? 'Unit *' : `Unit ${ov.unitId}`;
       const fcTxt = ov.functionCode > 0 ? `FC${String(ov.functionCode).padStart(2, '0')}` : 'Any FC';
       const qtyTxt = ov.quantity > 0 ? ` (x${ov.quantity})` : '';
+      const regIdxTxt = typeof ov.regIndex === 'number' ? `<span class="cached-tag">Reg[${ov.regIndex}]</span>` : '';
       const labelTxt = ov.label ? `<span class="override-row-label">${escapeHtml(ov.label)}</span>` : '';
       return `
         <div class="override-row">
           <div class="override-row-meta">
             <span class="type-pill type-reverse">${escapeHtml(unitTxt)} &middot; ${escapeHtml(fcTxt)}</span>
             <strong class="mono">@${ov.address}${escapeHtml(qtyTxt)}</strong>
+            ${regIdxTxt}
             <span>&rarr;</span>
             <code class="mono">${escapeHtml(ov.value)}</code>
             ${labelTxt}
@@ -708,6 +711,7 @@
     elements.ovFcInput.value = prefillOverride ? String(prefillOverride.functionCode) : '3';
     elements.ovAddrInput.value = prefillOverride ? String(prefillOverride.address) : '';
     elements.ovQtyInput.value = prefillOverride ? String(prefillOverride.quantity || 0) : '0';
+    elements.ovRegIndexInput.value = (prefillOverride && typeof prefillOverride.regIndex === 'number') ? String(prefillOverride.regIndex) : '';
     elements.ovValueInput.value = (prefillOverride && prefillOverride.value) || '0';
     elements.ovLabelInput.value = (prefillOverride && prefillOverride.label) || '';
 
@@ -729,20 +733,37 @@
     const unitId = Number(elements.ovUnitInput.value);
     const functionCode = Number(elements.ovFcInput.value);
     const quantity = Math.max(0, Number(elements.ovQtyInput.value) || 0);
+    const regIdxRaw = elements.ovRegIndexInput.value.trim();
+    let regIndex;
+    if (regIdxRaw !== '') {
+      const parsedIdx = Number(regIdxRaw);
+      if (!Number.isInteger(parsedIdx) || parsedIdx < 0 || parsedIdx > 124) {
+        showToast('Reg Index must be 0..124', 'error');
+        return;
+      }
+      regIndex = parsedIdx;
+    }
     const value = elements.ovValueInput.value.trim() || '0';
     const label = elements.ovLabelInput.value.trim();
 
     const existingIdx = editingOverrides.findIndex(o =>
-      o.unitId === unitId && o.functionCode === functionCode && o.address === addr && (o.quantity || 0) === quantity
+      o.unitId === unitId &&
+      o.functionCode === functionCode &&
+      o.address === addr &&
+      (o.quantity || 0) === quantity &&
+      (typeof o.regIndex === 'number' ? o.regIndex : null) === (typeof regIndex === 'number' ? regIndex : null)
     );
     const entry = { unitId, functionCode, address: addr, quantity, value, label };
+    if (typeof regIndex === 'number') {
+      entry.regIndex = regIndex;
+    }
     if (existingIdx >= 0) {
       editingOverrides[existingIdx] = entry;
     } else {
       editingOverrides.push(entry);
     }
     renderEditingOverrides();
-    elements.ovAddrInput.value = '';
+    elements.ovRegIndexInput.value = '';
     elements.ovLabelInput.value = '';
   });
 

@@ -46,7 +46,8 @@ type ModbusOverride struct {
 	FunctionCode int    `json:"functionCode"`       // 0 = any read FC, 1..4 = exact FC
 	Address      int    `json:"address"`            // start register/coil address
 	Quantity     int    `json:"quantity,omitempty"` // 0 = any quantity
-	Value        string `json:"value"`              // decimal(s) e.g. "0", "0, 250", or "hex:..."
+	RegIndex     *int   `json:"regIndex,omitempty"` // optional 0-based register index inside response to patch
+	Value        string `json:"value"`              // decimal(s) e.g. "0", "0, 0", or "hex:..."
 	Label        string `json:"label,omitempty"`    // optional description e.g. "Momentanleistung"
 }
 
@@ -69,7 +70,13 @@ func (r *FallbackRule) clone() *FallbackRule {
 	cp := *r
 	if len(r.ModbusOverrides) > 0 {
 		cp.ModbusOverrides = make([]ModbusOverride, len(r.ModbusOverrides))
-		copy(cp.ModbusOverrides, r.ModbusOverrides)
+		for i, ov := range r.ModbusOverrides {
+			if ov.RegIndex != nil {
+				idx := *ov.RegIndex
+				ov.RegIndex = &idx
+			}
+			cp.ModbusOverrides[i] = ov
+		}
 	}
 	return &cp
 }
@@ -980,51 +987,159 @@ func buildModbusFallbackFrame(reqFrame []byte, mode, customVal string) ([]byte, 
 	return wrapModbusPDU(reqFrame, data), true
 }
 
-func findModbusOverride(overrides []ModbusOverride, reqFrame []byte) *ModbusOverride {
+func encodeModbusPatchBytes(fc byte, customVal string) ([]byte, bool) {
+	clean := strings.TrimSpace(customVal)
+	if clean == "" {
+		if fc == 1 || fc == 2 {
+			return []byte{0x00}, true
+		}
+		return []byte{0x00, 0x00}, true
+	}
+	if rawHex, ok := parseHexByteString(clean); ok {
+		return rawHex, true
+	}
+	parts := strings.FieldsFunc(clean, func(r rune) bool {
+		return r == ',' || r == ' ' || r == '\t' || r == '\n'
+	})
+	if len(parts) == 0 {
+		return nil, false
+	}
+	if fc == 3 || fc == 4 {
+		out := make([]byte, len(parts)*2)
+		for i, p := range parts {
+			v, err := strconv.ParseInt(strings.TrimSpace(p), 0, 64)
+			if err != nil {
+				return nil, false
+			}
+			binary.BigEndian.PutUint16(out[i*2:i*2+2], uint16(int16(v)))
+		}
+		return out, true
+	}
+	// Coils / discrete inputs: 1 byte per bitmask or packed bytes
+	out := make([]byte, (len(parts)+7)/8)
+	for i, p := range parts {
+		v, err := strconv.ParseInt(strings.TrimSpace(p), 0, 64)
+		if err != nil {
+			return nil, false
+		}
+		if v != 0 {
+			out[i/8] |= 1 << uint(i%8)
+		}
+	}
+	return out, true
+}
+
+func applyModbusOverrides(overrides []ModbusOverride, reqFrame, baseReply []byte) ([]byte, []string, bool) {
 	if len(overrides) == 0 || len(reqFrame) < 12 {
-		return nil
+		return nil, nil, false
 	}
 	unitID := int(reqFrame[6])
 	fc := int(reqFrame[7])
-	addr := int(binary.BigEndian.Uint16(reqFrame[8:10]))
-	qty := int(binary.BigEndian.Uint16(reqFrame[10:12]))
+	reqStart := int(binary.BigEndian.Uint16(reqFrame[8:10]))
+	reqQty := int(binary.BigEndian.Uint16(reqFrame[10:12]))
 
-	bestIdx := -1
-	bestScore := -1
+	var fullMatch *ModbusOverride
+	bestFullScore := -1
+	type patchSpec struct {
+		ov  ModbusOverride
+		idx int
+	}
+	var patches []patchSpec
+
 	for i := range overrides {
-		ov := &overrides[i]
-		if ov.Address != addr {
-			continue
-		}
+		ov := overrides[i]
 		if ov.UnitID >= 0 && ov.UnitID != unitID {
 			continue
 		}
 		if ov.FunctionCode > 0 && ov.FunctionCode != fc {
 			continue
 		}
-		if ov.Quantity > 0 && ov.Quantity != qty {
+
+		if ov.RegIndex != nil {
+			if ov.Address != reqStart {
+				continue
+			}
+			if ov.Quantity > 0 && ov.Quantity != reqQty {
+				continue
+			}
+			if *ov.RegIndex >= 0 && *ov.RegIndex < reqQty {
+				patches = append(patches, patchSpec{ov: ov, idx: *ov.RegIndex})
+			}
 			continue
 		}
-		score := 0
-		if ov.UnitID >= 0 {
-			score += 1
+
+		if ov.Address == reqStart && (ov.Quantity <= 0 || ov.Quantity == reqQty) {
+			score := 0
+			if ov.UnitID >= 0 {
+				score += 1
+			}
+			if ov.FunctionCode > 0 {
+				score += 2
+			}
+			if ov.Quantity > 0 {
+				score += 4
+			}
+			if score > bestFullScore {
+				bestFullScore = score
+				cp := ov
+				fullMatch = &cp
+			}
+			continue
 		}
-		if ov.FunctionCode > 0 {
-			score += 2
-		}
-		if ov.Quantity > 0 {
-			score += 4
-		}
-		if score > bestScore {
-			bestScore = score
-			bestIdx = i
+
+		// Auto-offset when override address falls inside the bulk request range
+		if ov.Address > reqStart && ov.Address < reqStart+reqQty && (fc == 3 || fc == 4) {
+			patches = append(patches, patchSpec{ov: ov, idx: ov.Address - reqStart})
 		}
 	}
-	if bestIdx < 0 {
-		return nil
+
+	var reply []byte
+	var labels []string
+	if fullMatch != nil {
+		built, ok := buildModbusFallbackFrame(reqFrame, "custom", fullMatch.Value)
+		if !ok {
+			return nil, nil, false
+		}
+		reply = built
+		if fullMatch.Label != "" {
+			labels = append(labels, fullMatch.Label)
+		}
+	} else if len(patches) > 0 && len(baseReply) >= 9 {
+		reply = make([]byte, len(baseReply))
+		copy(reply, baseReply)
+	} else {
+		return nil, nil, false
 	}
-	cp := overrides[bestIdx]
-	return &cp
+
+	appliedAny := fullMatch != nil
+	for _, p := range patches {
+		patchBytes, ok := encodeModbusPatchBytes(byte(fc), p.ov.Value)
+		if !ok || len(patchBytes) == 0 {
+			continue
+		}
+		offset := 9 + p.idx*2
+		if fc == 1 || fc == 2 {
+			offset = 9 + p.idx/8
+		}
+		if offset >= len(reply) {
+			continue
+		}
+		avail := len(reply) - offset
+		n := len(patchBytes)
+		if n > avail {
+			n = avail
+		}
+		copy(reply[offset:offset+n], patchBytes[:n])
+		appliedAny = true
+		if p.ov.Label != "" {
+			labels = append(labels, p.ov.Label)
+		}
+	}
+
+	if !appliedAny {
+		return nil, nil, false
+	}
+	return reply, labels, true
 }
 
 func (h *Hub) handleModbusErrorFallback(user, direction, tunnelLabel, targetAddr string, prefix []byte, src io.ReadWriteCloser, errText string) {
@@ -1047,33 +1162,31 @@ func (h *Hub) handleModbusErrorFallback(user, direction, tunnelLabel, targetAddr
 		reqHeaders, reqParsed := parseModbusRequest(reqFrame)
 
 		if rule := h.resolveFallbackRule(tunnelLabel); rule != nil && rule.Enabled {
-			var reply []byte
+			var baseReply []byte
 			var statusLabel string
-			if ov := findModbusOverride(rule.ModbusOverrides, reqFrame); ov != nil {
-				if built, ok := buildModbusFallbackFrame(reqFrame, "custom", ov.Value); ok {
-					reply = built
-					if ov.Label != "" {
-						statusLabel = fmt.Sprintf("200 Fallback (%s)", ov.Label)
-					} else {
-						statusLabel = "200 Fallback Override"
-					}
+			switch rule.Mode {
+			case "zero", "custom":
+				if built, ok := buildModbusFallbackFrame(reqFrame, rule.Mode, rule.ModbusValue); ok {
+					baseReply = built
+					statusLabel = "200 Fallback (" + rule.Mode + ")"
+				}
+			default:
+				if entry := h.getFallback(modbusCacheKey(tunnelLabel, reqFrame)); entry != nil && len(entry.RawFrame) >= 8 {
+					baseReply = make([]byte, len(entry.RawFrame))
+					copy(baseReply, entry.RawFrame)
+					baseReply[0] = reqFrame[0]
+					baseReply[1] = reqFrame[1]
+					statusLabel = "200 Cached Fallback"
 				}
 			}
-			if len(reply) == 0 {
-				switch rule.Mode {
-				case "zero", "custom":
-					if built, ok := buildModbusFallbackFrame(reqFrame, rule.Mode, rule.ModbusValue); ok {
-						reply = built
-						statusLabel = "200 Fallback (" + rule.Mode + ")"
-					}
-				default:
-					if entry := h.getFallback(modbusCacheKey(tunnelLabel, reqFrame)); entry != nil && len(entry.RawFrame) >= 8 {
-						reply = make([]byte, len(entry.RawFrame))
-						copy(reply, entry.RawFrame)
-						reply[0] = reqFrame[0]
-						reply[1] = reqFrame[1]
-						statusLabel = "200 Cached Fallback"
-					}
+
+			reply := baseReply
+			if patched, labels, ok := applyModbusOverrides(rule.ModbusOverrides, reqFrame, baseReply); ok {
+				reply = patched
+				if len(labels) > 0 {
+					statusLabel = fmt.Sprintf("200 Fallback (%s)", strings.Join(labels, ", "))
+				} else {
+					statusLabel = "200 Fallback Override"
 				}
 			}
 

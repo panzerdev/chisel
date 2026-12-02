@@ -843,3 +843,133 @@ func TestInspectorModbusRegisterOverrideWithLastValid(t *testing.T) {
 	_ = errClient2.Close()
 	errWG.Wait()
 }
+
+func TestInspectorModbusPartialRegisterPatch(t *testing.T) {
+	hub := NewHub("server", "1.0.0-test", "go1.25")
+	route := "R:10013=>192.168.178.25:502"
+	targetAddr := "127.0.0.1:10013"
+
+	// Request 50 holding registers starting at 40072 (0x9C88)
+	reqBulk := []byte{0x00, 0x01, 0x00, 0x00, 0x00, 0x06, 0x01, 0x03, 0x9C, 0x88, 0x00, 0x32}
+	respBulk := make([]byte, 9+100)
+	respBulk[0], respBulk[1] = 0x00, 0x01
+	respBulk[2], respBulk[3] = 0x00, 0x00
+	respBulk[4], respBulk[5] = 0x00, 103 // 3 + 100
+	respBulk[6] = 0x01                   // Unit 1
+	respBulk[7] = 0x03                   // FC03
+	respBulk[8] = 100                    // Byte count
+	// Fill distinctive register values matching user's example
+	setReg := func(buf []byte, idx int, hi, lo byte) {
+		buf[9+idx*2] = hi
+		buf[9+idx*2+1] = lo
+	}
+	setReg(respBulk, 0, 0x00, 0xDB)  // Reg[0] addr 40072 = 219
+	setReg(respBulk, 12, 0x00, 0x20) // Reg[12] addr 40084 = 32
+	setReg(respBulk, 22, 0x00, 0x33) // Reg[22] addr 40094 = 51
+	setReg(respBulk, 32, 0x80, 0x00) // Reg[32] addr 40104
+	setReg(respBulk, 33, 0x80, 0x00) // Reg[33] addr 40105
+	setReg(respBulk, 49, 0xFF, 0xFF) // Reg[49] addr 40121
+
+	// 1. Capture live 50-register exchange
+	clientLeft, pipeSrc := net.Pipe()
+	pipeDst, serverRight := net.Pipe()
+	wrappedSrc, wrappedDst, cleanup := hub.WrapPipeForUser("tino")("inbound", route, targetAddr, pipeSide{pipeSrc}, pipeSide{pipeDst})
+
+	var pipeWG sync.WaitGroup
+	pipeWG.Add(1)
+	go func() {
+		defer pipeWG.Done()
+		defer cleanup()
+		cio.Pipe(wrappedSrc, wrappedDst)
+	}()
+
+	go func() {
+		defer serverRight.Close()
+		if _, err := readModbusFrame(serverRight); err != nil {
+			return
+		}
+		_, _ = serverRight.Write(respBulk)
+	}()
+
+	_, _ = clientLeft.Write(reqBulk)
+	if _, err := readModbusFrame(clientLeft); err != nil {
+		t.Fatalf("read bulk resp: %v", err)
+	}
+	_ = clientLeft.Close()
+	pipeWG.Wait()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && hub.FallbackCacheCount() == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// 2. Configure last_valid + partial overrides:
+	//    - RegIndex 32 -> "0, 0" (patches Reg[32] & Reg[33])
+	//    - Address 40084 -> "0" (auto-offset 40084 - 40072 = 12, patches Reg[12])
+	idx32 := 32
+	hub.SetFallbackRule(FallbackRule{
+		Route:   route,
+		Enabled: true,
+		Mode:    "last_valid",
+		ModbusOverrides: []ModbusOverride{
+			{
+				UnitID:       1,
+				FunctionCode: 3,
+				Address:      40072,
+				Quantity:     50,
+				RegIndex:     &idx32,
+				Value:        "0, 0",
+				Label:        "Power 0W",
+			},
+			{
+				UnitID:       1,
+				FunctionCode: 3,
+				Address:      40084,
+				Value:        "0",
+				Label:        "AC Power",
+			},
+		},
+	})
+
+	dialErr := errors.New(`ssh: rejected: connect failed ("dial tcp 192.168.178.25:502: connect: no route to host")`)
+	qBulk := append([]byte(nil), reqBulk...)
+	qBulk[0], qBulk[1] = 0x00, 0x55
+
+	errClient, errSrc := net.Pipe()
+	var errWG sync.WaitGroup
+	errWG.Add(1)
+	go func() {
+		defer errWG.Done()
+		defer errSrc.Close()
+		hub.HandleStreamErrorForUser("tino")("inbound", route, targetAddr, pipeSide{errSrc}, dialErr)
+	}()
+
+	_, _ = errClient.Write(qBulk)
+	gotBulk, err := readModbusFrame(errClient)
+	if err != nil {
+		t.Fatalf("read patched bulk resp: %v", err)
+	}
+	_ = errClient.Close()
+	errWG.Wait()
+
+	if len(gotBulk) != len(respBulk) || gotBulk[0] != 0x00 || gotBulk[1] != 0x55 {
+		t.Fatalf("unexpected header/length on patched resp: len=%d tx=%02x%02x", len(gotBulk), gotBulk[0], gotBulk[1])
+	}
+	// Cached untouched registers:
+	if gotBulk[9+0*2] != 0x00 || gotBulk[9+0*2+1] != 0xDB {
+		t.Fatalf("expected Reg[0] preserved as 00 DB, got %02x %02x", gotBulk[9], gotBulk[10])
+	}
+	if gotBulk[9+22*2] != 0x00 || gotBulk[9+22*2+1] != 0x33 {
+		t.Fatalf("expected Reg[22] preserved as 00 33, got %02x %02x", gotBulk[9+44], gotBulk[9+45])
+	}
+	if gotBulk[9+49*2] != 0xFF || gotBulk[9+49*2+1] != 0xFF {
+		t.Fatalf("expected Reg[49] preserved as FF FF, got %02x %02x", gotBulk[9+98], gotBulk[9+99])
+	}
+	// Patched registers:
+	if gotBulk[9+12*2] != 0x00 || gotBulk[9+12*2+1] != 0x00 {
+		t.Fatalf("expected Reg[12] patched to 00 00, got %02x %02x", gotBulk[9+24], gotBulk[9+25])
+	}
+	if gotBulk[9+32*2] != 0x00 || gotBulk[9+32*2+1] != 0x00 || gotBulk[9+33*2] != 0x00 || gotBulk[9+33*2+1] != 0x00 {
+		t.Fatalf("expected Reg[32..33] patched to 00 00 00 00, got %x", gotBulk[9+64:9+68])
+	}
+}

@@ -1168,7 +1168,7 @@ body {
 }
 
 .modal-dialog.modal-lg {
-  max-width: 680px;
+  max-width: 740px;
 }
 
 .modal-dialog::backdrop {
@@ -1331,10 +1331,38 @@ body {
   color: var(--text-secondary);
 }
 
-.override-add-grid {
+.override-help {
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+
+.override-add-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  background: rgba(0, 0, 0, 0.22);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+}
+
+.override-add-box .input-control {
+  width: 100%;
+  min-width: 0;
+}
+
+.override-add-row-1 {
   display: grid;
-  grid-template-columns: 64px 115px 84px 58px 1fr 1fr auto;
-  gap: 6px;
+  grid-template-columns: 76px 145px 1fr 84px;
+  gap: 8px;
+  align-items: end;
+}
+
+.override-add-row-2 {
+  display: grid;
+  grid-template-columns: 118px 1fr 1fr auto;
+  gap: 8px;
   align-items: end;
 }
 
@@ -1342,9 +1370,10 @@ body {
   height: 30px;
 }
 
-@media (max-width: 720px) {
-  .override-add-grid {
-    grid-template-columns: repeat(3, 1fr);
+@media (max-width: 640px) {
+  .override-add-row-1,
+  .override-add-row-2 {
+    grid-template-columns: repeat(2, 1fr);
   }
 }
 

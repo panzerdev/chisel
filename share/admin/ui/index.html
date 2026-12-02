@@ -522,41 +522,50 @@
 
         <div class="fb-overrides-section" id="fbOverridesSection">
           <div class="section-hdr">
-            <span>Modbus Register Overrides <span class="label-hint">(checked before base mode; match Unit + FC + Start Address)</span></span>
+            <span>Modbus Register Overrides</span>
           </div>
+          <p class="override-help">In <strong>Last Valid</strong> mode, overrides patch only the specified register index(es) inside the cached response &mdash; all other registers keep their last valid values.</p>
           <div id="fbOverridesList" class="override-list"></div>
-          <div class="override-add-grid">
-            <div class="form-field">
-              <label for="ovUnitInput">Unit</label>
-              <input type="number" id="ovUnitInput" class="input-control input-sm mono" value="1" min="-1" max="255" title="-1 = Any Unit">
+          <div class="override-add-box">
+            <div class="override-add-row-1">
+              <div class="form-field">
+                <label for="ovUnitInput">Unit</label>
+                <input type="number" id="ovUnitInput" class="input-control input-sm mono" value="1" min="-1" max="255" title="-1 = Any Unit">
+              </div>
+              <div class="form-field">
+                <label for="ovFcInput">FC</label>
+                <select id="ovFcInput" class="input-control input-sm mono">
+                  <option value="3">FC03 Holding</option>
+                  <option value="4">FC04 Input</option>
+                  <option value="1">FC01 Coils</option>
+                  <option value="2">FC02 Discrete</option>
+                  <option value="0">Any Read FC</option>
+                </select>
+              </div>
+              <div class="form-field">
+                <label for="ovAddrInput">Start Reg</label>
+                <input type="number" id="ovAddrInput" class="input-control input-sm mono" placeholder="40072" min="0" max="65535">
+              </div>
+              <div class="form-field">
+                <label for="ovQtyInput">Qty</label>
+                <input type="number" id="ovQtyInput" class="input-control input-sm mono" value="0" min="0" max="125" title="0 = Any Quantity">
+              </div>
             </div>
-            <div class="form-field">
-              <label for="ovFcInput">FC</label>
-              <select id="ovFcInput" class="input-control input-sm mono">
-                <option value="3">FC03 Holding</option>
-                <option value="4">FC04 Input</option>
-                <option value="1">FC01 Coils</option>
-                <option value="2">FC02 Discrete</option>
-                <option value="0">Any Read FC</option>
-              </select>
+            <div class="override-add-row-2">
+              <div class="form-field">
+                <label for="ovRegIndexInput">Reg Index</label>
+                <input type="number" id="ovRegIndexInput" class="input-control input-sm mono" placeholder="all / e.g. 32" min="0" max="124" title="Optional 0-based Reg[i] index to patch inside cached response">
+              </div>
+              <div class="form-field">
+                <label for="ovValueInput">Fallback Value</label>
+                <input type="text" id="ovValueInput" class="input-control input-sm mono" value="0" placeholder="0 or 0, 0 or hex:0000">
+              </div>
+              <div class="form-field">
+                <label for="ovLabelInput">Label</label>
+                <input type="text" id="ovLabelInput" class="input-control input-sm" placeholder="Momentanleistung">
+              </div>
+              <button type="button" class="btn btn-sm btn-action override-add-btn" id="addOverrideRowBtn">+ Add</button>
             </div>
-            <div class="form-field">
-              <label for="ovAddrInput">Start Reg</label>
-              <input type="number" id="ovAddrInput" class="input-control input-sm mono" placeholder="30775" min="0" max="65535">
-            </div>
-            <div class="form-field">
-              <label for="ovQtyInput">Qty</label>
-              <input type="number" id="ovQtyInput" class="input-control input-sm mono" value="0" min="0" max="125" title="0 = Any Quantity">
-            </div>
-            <div class="form-field">
-              <label for="ovValueInput">Fallback Value</label>
-              <input type="text" id="ovValueInput" class="input-control input-sm mono" value="0" placeholder="0 or 0, 250">
-            </div>
-            <div class="form-field">
-              <label for="ovLabelInput">Label</label>
-              <input type="text" id="ovLabelInput" class="input-control input-sm" placeholder="Momentanleistung">
-            </div>
-            <button type="button" class="btn btn-sm btn-action override-add-btn" id="addOverrideRowBtn">Add</button>
           </div>
         </div>
       </div>
