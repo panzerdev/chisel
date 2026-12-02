@@ -20,10 +20,10 @@ import (
 )
 
 const (
-	maxCaptureBody     = 64 * 1024 // 64 KiB cap per captured request/response body
-	maxExchanges       = 200       // Ring buffer limit for captured exchanges
-	maxFallbackEntries = 500       // Max cached fallback responses
-	streamQueueCap     = 64        // Max queued chunks per direction before non-blocking drop
+	maxCaptureBody       = 64 * 1024 // 64 KiB cap per captured request/response body
+	maxExchangesPerRoute = 100       // Ring buffer limit per route for captured exchanges
+	maxFallbackEntries   = 500       // Max cached fallback responses
+	streamQueueCap       = 64        // Max queued chunks per direction before non-blocking drop
 )
 
 var httpMethods = []string{

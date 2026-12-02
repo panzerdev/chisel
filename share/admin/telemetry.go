@@ -2,6 +2,7 @@ package admin
 
 import (
 	"fmt"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -102,10 +103,11 @@ type Hub struct {
 	maxLogs     int
 	subscribers map[chan string]struct{}
 
-	// HTTP traffic inspector buffer
-	captureEnabled atomic.Bool
-	nextExchangeID atomic.Int64
-	exchanges      []*HTTPExchange
+	// HTTP/Modbus traffic inspector buffers (per route)
+	captureEnabled   atomic.Bool
+	nextExchangeID   atomic.Int64
+	exchangesByRoute map[string][]*HTTPExchange
+	exchangesByID    map[int64]*HTTPExchange
 
 	// Offline fallback response cache & per-route rules
 	fallbackEnabled atomic.Bool
@@ -131,9 +133,10 @@ func NewHub(mode, version, goVersion string) *Hub {
 		goVersion:     goVersion,
 		maxLogs:       150,
 		logs:          make([]LogEntry, 0, 150),
-		subscribers:   make(map[chan string]struct{}),
-		exchanges:     make([]*HTTPExchange, 0, maxExchanges),
-		fallbackCache: make(map[string]*fallbackEntry),
+		subscribers:      make(map[chan string]struct{}),
+		exchangesByRoute: make(map[string][]*HTTPExchange),
+		exchangesByID:    make(map[int64]*HTTPExchange),
+		fallbackCache:    make(map[string]*fallbackEntry),
 		fallbackOrder: make([]string, 0, maxFallbackEntries),
 		fallbackRules: make(map[string]*FallbackRule),
 	}
@@ -247,7 +250,7 @@ func (h *Hub) Status() *SystemStatus {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 
-	st.CapturedRequests = len(h.exchanges)
+	st.CapturedRequests = len(h.exchangesByID)
 
 	if h.serverStateFn != nil {
 		st.Server = h.serverStateFn()
@@ -306,7 +309,7 @@ func (h *Hub) SetCaptureEnabled(enabled bool) {
 	h.captureEnabled.Store(enabled)
 }
 
-// AddExchange assigns an ID and stores a captured HTTP exchange in the ring buffer.
+// AddExchange assigns an ID and stores a captured exchange in that route's ring buffer.
 func (h *Hub) AddExchange(ex *HTTPExchange) {
 	if ex == nil {
 		return
@@ -314,42 +317,62 @@ func (h *Hub) AddExchange(ex *HTTPExchange) {
 	if ex.ID == 0 {
 		ex.ID = h.nextExchangeID.Add(1)
 	}
-	h.mu.Lock()
-	if len(h.exchanges) >= maxExchanges {
-		h.exchanges = h.exchanges[1:]
+	routeKey := ex.Tunnel
+	if routeKey == "" {
+		routeKey = ex.TargetAddr
 	}
-	h.exchanges = append(h.exchanges, ex)
+	if routeKey == "" {
+		routeKey = "_default"
+	}
+	h.mu.Lock()
+	buf := h.exchangesByRoute[routeKey]
+	if len(buf) >= maxExchangesPerRoute {
+		evicted := buf[0]
+		copy(buf, buf[1:])
+		buf[len(buf)-1] = ex
+		if evicted != nil {
+			delete(h.exchangesByID, evicted.ID)
+		}
+	} else {
+		buf = append(buf, ex)
+	}
+	h.exchangesByRoute[routeKey] = buf
+	h.exchangesByID[ex.ID] = ex
 	h.mu.Unlock()
 }
 
-// GetExchangeSummaries returns lightweight summaries of captured HTTP exchanges, newest first.
+// GetExchangeSummaries returns lightweight summaries of captured exchanges, newest first.
 func (h *Hub) GetExchangeSummaries() []HTTPExchangeSummary {
 	h.mu.RLock()
-	defer h.mu.RUnlock()
-	out := make([]HTTPExchangeSummary, 0, len(h.exchanges))
-	for i := len(h.exchanges) - 1; i >= 0; i-- {
-		out = append(out, h.exchanges[i].summary())
+	out := make([]HTTPExchangeSummary, 0, len(h.exchangesByID))
+	for _, ex := range h.exchangesByID {
+		if ex != nil {
+			out = append(out, ex.summary())
+		}
 	}
+	h.mu.RUnlock()
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].ID > out[j].ID
+	})
 	return out
 }
 
-// GetExchange returns a copy of the full captured HTTP exchange by ID, or nil if missing.
+// GetExchange returns a copy of the full captured exchange by ID, or nil if missing.
 func (h *Hub) GetExchange(id int64) *HTTPExchange {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	for i := len(h.exchanges) - 1; i >= 0; i-- {
-		if h.exchanges[i].ID == id {
-			cp := *h.exchanges[i]
-			return &cp
-		}
+	if ex, ok := h.exchangesByID[id]; ok && ex != nil {
+		cp := *ex
+		return &cp
 	}
 	return nil
 }
 
-// ClearExchanges empties the captured HTTP exchange buffer.
+// ClearExchanges empties the captured exchange buffers for all routes.
 func (h *Hub) ClearExchanges() {
 	h.mu.Lock()
-	h.exchanges = h.exchanges[:0]
+	h.exchangesByRoute = make(map[string][]*HTTPExchange)
+	h.exchangesByID = make(map[int64]*HTTPExchange)
 	h.mu.Unlock()
 }
 

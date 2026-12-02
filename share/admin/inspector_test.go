@@ -1159,3 +1159,69 @@ func TestResolveFallbackRulesPath(t *testing.T) {
 		t.Fatalf("expected %q beside authfile, got %q", wantFromAuth, got)
 	}
 }
+
+func TestInspectorPerRouteRingBuffer(t *testing.T) {
+	hub := NewHub("server", "1.0.0-test", "go1.25")
+	quietRoute := "R:10014=>192.168.178.66:502"
+	noisyRoute := "R:10013=>192.168.178.25:502"
+
+	var quietIDs []int64
+	for i := 0; i < 3; i++ {
+		ex := &HTTPExchange{
+			Timestamp: time.Now(),
+			Tunnel:    quietRoute,
+			Method:    "MODBUS",
+		}
+		hub.AddExchange(ex)
+		quietIDs = append(quietIDs, ex.ID)
+	}
+
+	overflow := 25
+	var noisyIDs []int64
+	for i := 0; i < maxExchangesPerRoute+overflow; i++ {
+		ex := &HTTPExchange{
+			Timestamp: time.Now(),
+			Tunnel:    noisyRoute,
+			Method:    "MODBUS",
+		}
+		hub.AddExchange(ex)
+		noisyIDs = append(noisyIDs, ex.ID)
+	}
+
+	summaries := hub.GetExchangeSummaries()
+	wantTotal := 3 + maxExchangesPerRoute
+	if len(summaries) != wantTotal {
+		t.Fatalf("expected %d total summaries across both routes, got %d", wantTotal, len(summaries))
+	}
+
+	// Verify descending ID order (newest first)
+	for i := 1; i < len(summaries); i++ {
+		if summaries[i-1].ID <= summaries[i].ID {
+			t.Fatalf("expected strictly descending IDs, got %d then %d", summaries[i-1].ID, summaries[i].ID)
+		}
+	}
+
+	// Quiet route entries must not be evicted by noisy route traffic
+	for _, id := range quietIDs {
+		if got := hub.GetExchange(id); got == nil || got.Tunnel != quietRoute {
+			t.Fatalf("expected quiet route exchange %d to remain buffered", id)
+		}
+	}
+
+	// Oldest overflow noisy entries must be evicted; newest maxExchangesPerRoute must remain
+	for i, id := range noisyIDs {
+		got := hub.GetExchange(id)
+		if i < overflow {
+			if got != nil {
+				t.Fatalf("expected evicted noisy exchange %d to return nil", id)
+			}
+		} else if got == nil {
+			t.Fatalf("expected recent noisy exchange %d to remain buffered", id)
+		}
+	}
+
+	hub.ClearExchanges()
+	if got := len(hub.GetExchangeSummaries()); got != 0 {
+		t.Fatalf("expected 0 summaries after ClearExchanges, got %d", got)
+	}
+}
