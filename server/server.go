@@ -154,6 +154,9 @@ func NewServer(c *Config) (*Server, error) {
 	if c.Admin != "" {
 		hub := admin.NewHub("server", chshare.BuildVersion, runtime.Version())
 		hub.SetServerStateProvider(server.GetServerState, server.CloseSession)
+		server.Logger.SetHook(func(msg string) {
+			hub.AddLog(msg)
+		})
 		if rulesPath := admin.ResolveFallbackRulesPath(c.FallbackRules, c.AuthFile); rulesPath != "" {
 			if n, err := hub.SetFallbackRulesFile(rulesPath); err != nil {
 				server.Infof("Warning: failed to load fallback rules from %s: %v", rulesPath, err)
@@ -161,9 +164,6 @@ func NewServer(c *Config) (*Server, error) {
 				server.Infof("Fallback rules persistence enabled: %s (%d rule(s) loaded)", rulesPath, n)
 			}
 		}
-		server.Logger.SetHook(func(msg string) {
-			hub.AddLog(msg)
-		})
 		server.AdminServer = admin.NewServer(server.Logger, hub, admin.ServerConfig{
 			Addr: c.Admin,
 			Auth: c.AdminAuth,

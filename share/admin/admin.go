@@ -282,7 +282,11 @@ func (s *Server) handleFallbackRules(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Route is required", http.StatusBadRequest)
 			return
 		}
-		s.hub.SetFallbackRule(rule)
+		if err := s.hub.SetFallbackRule(rule); err != nil {
+			s.Logger.Infof("admin: failed to persist fallback rules to %s: %v", s.hub.FallbackRulesFile(), err)
+			http.Error(w, fmt.Sprintf("Failed to persist fallback rules to %s: %v", s.hub.FallbackRulesFile(), err), http.StatusInternalServerError)
+			return
+		}
 		saved := s.hub.GetFallbackRule(rule.Route)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(saved)
@@ -292,7 +296,11 @@ func (s *Server) handleFallbackRules(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Missing route query parameter", http.StatusBadRequest)
 			return
 		}
-		s.hub.DeleteFallbackRule(route)
+		if err := s.hub.DeleteFallbackRule(route); err != nil {
+			s.Logger.Infof("admin: failed to persist fallback rules to %s: %v", s.hub.FallbackRulesFile(), err)
+			http.Error(w, fmt.Sprintf("Failed to persist fallback rules to %s: %v", s.hub.FallbackRulesFile(), err), http.StatusInternalServerError)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"deleted"}`))
 	default:

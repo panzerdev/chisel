@@ -462,10 +462,10 @@ func (h *Hub) enrichTunnelFallbacksLocked(tunnels []*TunnelInfo) {
 	}
 }
 
-// SetFallbackRule creates or updates a per-route offline fallback rule.
-func (h *Hub) SetFallbackRule(rule FallbackRule) {
+// SetFallbackRule creates or updates a per-route offline fallback rule and persists it if configured.
+func (h *Hub) SetFallbackRule(rule FallbackRule) error {
 	if rule.Route == "" {
-		return
+		return nil
 	}
 	switch rule.Mode {
 	case "last_valid", "zero", "custom":
@@ -478,7 +478,9 @@ func (h *Hub) SetFallbackRule(rule FallbackRule) {
 	h.mu.Unlock()
 	if err := h.saveFallbackRules(); err != nil {
 		h.AddLog(fmt.Sprintf("admin: failed to save fallback rules: %v", err))
+		return err
 	}
+	return nil
 }
 
 // GetFallbackRule returns a copy of the configured rule for route, or nil.
@@ -504,14 +506,16 @@ func (h *Hub) GetAllFallbackRules() map[string]*FallbackRule {
 	return out
 }
 
-// DeleteFallbackRule removes any per-route fallback configuration for route.
-func (h *Hub) DeleteFallbackRule(route string) {
+// DeleteFallbackRule removes any per-route fallback configuration for route and persists the change.
+func (h *Hub) DeleteFallbackRule(route string) error {
 	h.mu.Lock()
 	delete(h.fallbackRules, route)
 	h.mu.Unlock()
 	if err := h.saveFallbackRules(); err != nil {
 		h.AddLog(fmt.Sprintf("admin: failed to save fallback rules: %v", err))
+		return err
 	}
+	return nil
 }
 
 // resolveFallbackRule returns the effective fallback rule for route, falling back

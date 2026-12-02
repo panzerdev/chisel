@@ -1127,6 +1127,21 @@ func TestFallbackRulesPersistence(t *testing.T) {
 	if rMap == nil || !rMap.Enabled || rMap.Mode != "zero" {
 		t.Fatalf("unexpected map json rule: %+v", rMap)
 	}
+
+	// Verify SetFallbackRule surfaces persistence error when target path is a directory
+	badDir := filepath.Join(dir, "unwritable-dir")
+	if err := os.MkdirAll(badDir, 0755); err != nil {
+		t.Fatalf("mkdir badDir: %v", err)
+	}
+	hubErr := NewHub("server", "1.0.0-test", "go1.25")
+	_, _ = hubErr.SetFallbackRulesFile(badDir)
+	if err := hubErr.SetFallbackRule(FallbackRule{
+		Route:   "R:10016=>192.168.178.68:502",
+		Enabled: true,
+		Mode:    "zero",
+	}); err == nil {
+		t.Fatalf("expected SetFallbackRule error when persistence path is a directory")
+	}
 }
 
 func TestResolveFallbackRulesPath(t *testing.T) {
