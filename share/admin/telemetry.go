@@ -412,8 +412,7 @@ func (h *Hub) enrichTunnelFallbacksLocked(tunnels []*TunnelInfo) {
 			key = t.ID
 		}
 		if r, ok := h.fallbackRules[key]; ok && r != nil {
-			cp := *r
-			t.Fallback = &cp
+			t.Fallback = r.clone()
 		}
 	}
 }
@@ -428,9 +427,9 @@ func (h *Hub) SetFallbackRule(rule FallbackRule) {
 	default:
 		rule.Mode = "last_valid"
 	}
-	cp := rule
+	cp := rule.clone()
 	h.mu.Lock()
-	h.fallbackRules[rule.Route] = &cp
+	h.fallbackRules[rule.Route] = cp
 	h.mu.Unlock()
 }
 
@@ -439,8 +438,7 @@ func (h *Hub) GetFallbackRule(route string) *FallbackRule {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	if r, ok := h.fallbackRules[route]; ok && r != nil {
-		cp := *r
-		return &cp
+		return r.clone()
 	}
 	return nil
 }
@@ -452,8 +450,7 @@ func (h *Hub) GetAllFallbackRules() map[string]*FallbackRule {
 	out := make(map[string]*FallbackRule, len(h.fallbackRules))
 	for k, v := range h.fallbackRules {
 		if v != nil {
-			cp := *v
-			out[k] = &cp
+			out[k] = v.clone()
 		}
 	}
 	return out
@@ -471,14 +468,14 @@ func (h *Hub) DeleteFallbackRule(route string) {
 func (h *Hub) resolveFallbackRule(route string) *FallbackRule {
 	h.mu.RLock()
 	r, ok := h.fallbackRules[route]
-	var cp FallbackRule
+	var cp *FallbackRule
 	if ok && r != nil {
-		cp = *r
+		cp = r.clone()
 	}
 	h.mu.RUnlock()
 
-	if ok && r != nil {
-		return &cp
+	if cp != nil {
+		return cp
 	}
 	if h.IsFallbackEnabled() {
 		return &FallbackRule{

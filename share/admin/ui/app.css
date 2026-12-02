@@ -1285,6 +1285,69 @@ body {
   padding-top: 4px;
 }
 
+.fb-overrides-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.override-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 150px;
+  overflow-y: auto;
+}
+
+.override-empty {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  padding: 6px 2px;
+}
+
+.override-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  font-size: 0.76rem;
+}
+
+.override-row-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.override-row-label {
+  color: var(--text-secondary);
+}
+
+.override-add-grid {
+  display: grid;
+  grid-template-columns: 64px 115px 84px 58px 1fr 1fr auto;
+  gap: 6px;
+  align-items: end;
+}
+
+.override-add-btn {
+  height: 30px;
+}
+
+@media (max-width: 720px) {
+  .override-add-grid {
+    grid-template-columns: repeat(3, 1fr);
+  }
+}
+
 .fallback-pill {
   display: inline-flex;
   align-items: center;

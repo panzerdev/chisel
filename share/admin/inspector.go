@@ -40,15 +40,38 @@ var httpMethods = []string{
 
 var errStreamAborted = errors.New("inspection stream aborted")
 
+// ModbusOverride defines a static fallback value for a specific Modbus unit/FC/register.
+type ModbusOverride struct {
+	UnitID       int    `json:"unitId"`             // -1 = any unit, 0..255 = exact unit
+	FunctionCode int    `json:"functionCode"`       // 0 = any read FC, 1..4 = exact FC
+	Address      int    `json:"address"`            // start register/coil address
+	Quantity     int    `json:"quantity,omitempty"` // 0 = any quantity
+	Value        string `json:"value"`              // decimal(s) e.g. "0", "0, 250", or "hex:..."
+	Label        string `json:"label,omitempty"`    // optional description e.g. "Momentanleistung"
+}
+
 // FallbackRule configures per-route offline fallback behavior when the target host is unreachable.
 type FallbackRule struct {
-	Route           string `json:"route"`
-	Enabled         bool   `json:"enabled"`
-	Mode            string `json:"mode"` // "last_valid", "zero", "custom"
-	ModbusValue     string `json:"modbusValue,omitempty"`
-	HTTPStatusCode  int    `json:"httpStatusCode,omitempty"`
-	HTTPContentType string `json:"httpContentType,omitempty"`
-	HTTPBody        string `json:"httpBody,omitempty"`
+	Route           string           `json:"route"`
+	Enabled         bool             `json:"enabled"`
+	Mode            string           `json:"mode"` // "last_valid", "zero", "custom"
+	ModbusValue     string           `json:"modbusValue,omitempty"`
+	ModbusOverrides []ModbusOverride `json:"modbusOverrides,omitempty"`
+	HTTPStatusCode  int              `json:"httpStatusCode,omitempty"`
+	HTTPContentType string           `json:"httpContentType,omitempty"`
+	HTTPBody        string           `json:"httpBody,omitempty"`
+}
+
+func (r *FallbackRule) clone() *FallbackRule {
+	if r == nil {
+		return nil
+	}
+	cp := *r
+	if len(r.ModbusOverrides) > 0 {
+		cp.ModbusOverrides = make([]ModbusOverride, len(r.ModbusOverrides))
+		copy(cp.ModbusOverrides, r.ModbusOverrides)
+	}
+	return &cp
 }
 
 // fallbackEntry stores the last valid response for offline fallback serving.
@@ -957,6 +980,53 @@ func buildModbusFallbackFrame(reqFrame []byte, mode, customVal string) ([]byte, 
 	return wrapModbusPDU(reqFrame, data), true
 }
 
+func findModbusOverride(overrides []ModbusOverride, reqFrame []byte) *ModbusOverride {
+	if len(overrides) == 0 || len(reqFrame) < 12 {
+		return nil
+	}
+	unitID := int(reqFrame[6])
+	fc := int(reqFrame[7])
+	addr := int(binary.BigEndian.Uint16(reqFrame[8:10]))
+	qty := int(binary.BigEndian.Uint16(reqFrame[10:12]))
+
+	bestIdx := -1
+	bestScore := -1
+	for i := range overrides {
+		ov := &overrides[i]
+		if ov.Address != addr {
+			continue
+		}
+		if ov.UnitID >= 0 && ov.UnitID != unitID {
+			continue
+		}
+		if ov.FunctionCode > 0 && ov.FunctionCode != fc {
+			continue
+		}
+		if ov.Quantity > 0 && ov.Quantity != qty {
+			continue
+		}
+		score := 0
+		if ov.UnitID >= 0 {
+			score += 1
+		}
+		if ov.FunctionCode > 0 {
+			score += 2
+		}
+		if ov.Quantity > 0 {
+			score += 4
+		}
+		if score > bestScore {
+			bestScore = score
+			bestIdx = i
+		}
+	}
+	if bestIdx < 0 {
+		return nil
+	}
+	cp := overrides[bestIdx]
+	return &cp
+}
+
 func (h *Hub) handleModbusErrorFallback(user, direction, tunnelLabel, targetAddr string, prefix []byte, src io.ReadWriteCloser, errText string) {
 	firstReader := io.MultiReader(bytes.NewReader(prefix), src)
 	deadlineEnd := time.Now().Add(4 * time.Second)
@@ -979,19 +1049,31 @@ func (h *Hub) handleModbusErrorFallback(user, direction, tunnelLabel, targetAddr
 		if rule := h.resolveFallbackRule(tunnelLabel); rule != nil && rule.Enabled {
 			var reply []byte
 			var statusLabel string
-			switch rule.Mode {
-			case "zero", "custom":
-				if built, ok := buildModbusFallbackFrame(reqFrame, rule.Mode, rule.ModbusValue); ok {
+			if ov := findModbusOverride(rule.ModbusOverrides, reqFrame); ov != nil {
+				if built, ok := buildModbusFallbackFrame(reqFrame, "custom", ov.Value); ok {
 					reply = built
-					statusLabel = "200 Fallback (" + rule.Mode + ")"
+					if ov.Label != "" {
+						statusLabel = fmt.Sprintf("200 Fallback (%s)", ov.Label)
+					} else {
+						statusLabel = "200 Fallback Override"
+					}
 				}
-			default:
-				if entry := h.getFallback(modbusCacheKey(tunnelLabel, reqFrame)); entry != nil && len(entry.RawFrame) >= 8 {
-					reply = make([]byte, len(entry.RawFrame))
-					copy(reply, entry.RawFrame)
-					reply[0] = reqFrame[0]
-					reply[1] = reqFrame[1]
-					statusLabel = "200 Cached Fallback"
+			}
+			if len(reply) == 0 {
+				switch rule.Mode {
+				case "zero", "custom":
+					if built, ok := buildModbusFallbackFrame(reqFrame, rule.Mode, rule.ModbusValue); ok {
+						reply = built
+						statusLabel = "200 Fallback (" + rule.Mode + ")"
+					}
+				default:
+					if entry := h.getFallback(modbusCacheKey(tunnelLabel, reqFrame)); entry != nil && len(entry.RawFrame) >= 8 {
+						reply = make([]byte, len(entry.RawFrame))
+						copy(reply, entry.RawFrame)
+						reply[0] = reqFrame[0]
+						reply[1] = reqFrame[1]
+						statusLabel = "200 Cached Fallback"
+					}
 				}
 			}
 

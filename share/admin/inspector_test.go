@@ -711,3 +711,135 @@ func TestInspectorModbusZeroAndCustomFallback(t *testing.T) {
 		t.Fatalf("expected uncached 502 on unconfigured route, got %+v", latest)
 	}
 }
+
+func TestInspectorModbusRegisterOverrideWithLastValid(t *testing.T) {
+	hub := NewHub("server", "1.0.0-test", "go1.25")
+	route := "R:10014=>192.168.178.66:502"
+	targetAddr := "127.0.0.1:10014"
+
+	// Total yield register FC03 @30513 (0x7731) x2 -> 0x000186A0 (100000 Wh)
+	reqYield := []byte{0x00, 0x01, 0x00, 0x00, 0x00, 0x06, 0x01, 0x03, 0x77, 0x31, 0x00, 0x02}
+	respYield := []byte{0x00, 0x01, 0x00, 0x00, 0x00, 0x07, 0x01, 0x03, 0x04, 0x00, 0x01, 0x86, 0xA0}
+
+	// Instant power register FC03 @30775 (0x7837) x2 -> 0x00000FA0 (4000 W)
+	reqPower := []byte{0x00, 0x02, 0x00, 0x00, 0x00, 0x06, 0x01, 0x03, 0x78, 0x37, 0x00, 0x02}
+	respPower := []byte{0x00, 0x02, 0x00, 0x00, 0x00, 0x07, 0x01, 0x03, 0x04, 0x00, 0x00, 0x0F, 0xA0}
+
+	// 1. Capture both registers live so last_valid cache has both
+	clientLeft, pipeSrc := net.Pipe()
+	pipeDst, serverRight := net.Pipe()
+	wrappedSrc, wrappedDst, cleanup := hub.WrapPipeForUser("tino")("inbound", route, targetAddr, pipeSide{pipeSrc}, pipeSide{pipeDst})
+
+	var pipeWG sync.WaitGroup
+	pipeWG.Add(1)
+	go func() {
+		defer pipeWG.Done()
+		defer cleanup()
+		cio.Pipe(wrappedSrc, wrappedDst)
+	}()
+
+	go func() {
+		defer serverRight.Close()
+		for i := 0; i < 2; i++ {
+			f, err := readModbusFrame(serverRight)
+			if err != nil {
+				return
+			}
+			if f[8] == 0x77 {
+				_, _ = serverRight.Write(respYield)
+			} else {
+				_, _ = serverRight.Write(respPower)
+			}
+		}
+	}()
+
+	_, _ = clientLeft.Write(reqYield)
+	if _, err := readModbusFrame(clientLeft); err != nil {
+		t.Fatalf("read yield: %v", err)
+	}
+	_, _ = clientLeft.Write(reqPower)
+	if _, err := readModbusFrame(clientLeft); err != nil {
+		t.Fatalf("read power: %v", err)
+	}
+	_ = clientLeft.Close()
+	pipeWG.Wait()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && hub.FallbackCacheCount() < 2 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if hub.FallbackCacheCount() != 2 {
+		t.Fatalf("expected 2 cached modbus registers, got %d", hub.FallbackCacheCount())
+	}
+
+	// 2. Configure route: base Mode = "last_valid", override Unit 1 FC03 @30775 -> "0"
+	hub.SetFallbackRule(FallbackRule{
+		Route:   route,
+		Enabled: true,
+		Mode:    "last_valid",
+		ModbusOverrides: []ModbusOverride{
+			{
+				UnitID:       1,
+				FunctionCode: 3,
+				Address:      30775,
+				Value:        "0",
+				Label:        "Momentanleistung",
+			},
+		},
+	})
+
+	dialErr := errors.New(`ssh: rejected: connect failed ("dial tcp 192.168.178.66:502: connect: no route to host")`)
+	errClient, errSrc := net.Pipe()
+	var errWG sync.WaitGroup
+	errWG.Add(1)
+	go func() {
+		defer errWG.Done()
+		defer errSrc.Close()
+		hub.HandleStreamErrorForUser("tino")("inbound", route, targetAddr, pipeSide{errSrc}, dialErr)
+	}()
+
+	// Query yield (@30513, TxID 0x0010) -> must return cached 100000 Wh
+	qYield := append([]byte(nil), reqYield...)
+	qYield[0], qYield[1] = 0x00, 0x10
+	_, _ = errClient.Write(qYield)
+	gotYield, err := readModbusFrame(errClient)
+	if err != nil {
+		t.Fatalf("read fallback yield: %v", err)
+	}
+	wantYield := append([]byte(nil), respYield...)
+	wantYield[0], wantYield[1] = 0x00, 0x10
+	if !bytes.Equal(gotYield, wantYield) {
+		t.Fatalf("expected cached yield %x, got %x", wantYield, gotYield)
+	}
+
+	// Query power (@30775, TxID 0x0011) -> must return overridden 0 W instead of cached 4000 W
+	qPower := append([]byte(nil), reqPower...)
+	qPower[0], qPower[1] = 0x00, 0x11
+	_, _ = errClient.Write(qPower)
+	gotPower, err := readModbusFrame(errClient)
+	if err != nil {
+		t.Fatalf("read fallback power: %v", err)
+	}
+	wantPower := []byte{0x00, 0x11, 0x00, 0x00, 0x00, 0x07, 0x01, 0x03, 0x04, 0x00, 0x00, 0x00, 0x00}
+	if !bytes.Equal(gotPower, wantPower) {
+		t.Fatalf("expected overridden 0W power %x, got %x", wantPower, gotPower)
+	}
+	_ = errClient.Close()
+	errWG.Wait()
+
+	// Verify FC04 @30775 does NOT match the FC03-only override (nor cache since FC04 wasn't cached)
+	qPowerFC04 := []byte{0x00, 0x12, 0x00, 0x00, 0x00, 0x06, 0x01, 0x04, 0x78, 0x37, 0x00, 0x02}
+	errClient2, errSrc2 := net.Pipe()
+	errWG.Add(1)
+	go func() {
+		defer errWG.Done()
+		defer errSrc2.Close()
+		hub.HandleStreamErrorForUser("tino")("inbound", route, targetAddr, pipeSide{errSrc2}, dialErr)
+	}()
+	_, _ = errClient2.Write(qPowerFC04)
+	if _, err := readModbusFrame(errClient2); err == nil {
+		t.Fatalf("expected EOF because FC04 @30775 must not match FC03 override")
+	}
+	_ = errClient2.Close()
+	errWG.Wait()
+}

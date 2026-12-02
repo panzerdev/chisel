@@ -62,6 +62,7 @@
     detailErrorMsg: document.getElementById('detailErrorMsg'),
     replayBtn: document.getElementById('replayBtn'),
     editReplayBtn: document.getElementById('editReplayBtn'),
+    addModbusOverrideBtn: document.getElementById('addModbusOverrideBtn'),
     configRouteFallbackBtn: document.getElementById('configRouteFallbackBtn'),
     reqSizeTag: document.getElementById('reqSizeTag'),
     respSizeTag: document.getElementById('respSizeTag'),
@@ -116,6 +117,14 @@
     fbHttpStatusInput: document.getElementById('fbHttpStatusInput'),
     fbHttpContentTypeInput: document.getElementById('fbHttpContentTypeInput'),
     fbHttpBodyInput: document.getElementById('fbHttpBodyInput'),
+    fbOverridesList: document.getElementById('fbOverridesList'),
+    ovUnitInput: document.getElementById('ovUnitInput'),
+    ovFcInput: document.getElementById('ovFcInput'),
+    ovAddrInput: document.getElementById('ovAddrInput'),
+    ovQtyInput: document.getElementById('ovQtyInput'),
+    ovValueInput: document.getElementById('ovValueInput'),
+    ovLabelInput: document.getElementById('ovLabelInput'),
+    addOverrideRowBtn: document.getElementById('addOverrideRowBtn'),
     fbCloseBtn: document.getElementById('fbCloseBtn'),
     fbCancelBtn: document.getElementById('fbCancelBtn'),
     fbDeleteBtn: document.getElementById('fbDeleteBtn'),
@@ -139,6 +148,7 @@
   let fallbackRules = {};
   let cachedResponsesCount = 0;
   let activeFallbackRoute = '';
+  let editingOverrides = [];
   let selectedExchange = null;
   let reqPrettyMode = true;
   let respPrettyMode = true;
@@ -513,6 +523,8 @@
         if (fb.mode === 'zero') fbLabel = 'ON · 0';
         else if (fb.mode === 'custom') fbLabel = `ON · ${fb.modbusValue || 'CUSTOM'}`;
         else fbLabel = 'ON · CACHE';
+        const ovLen = Array.isArray(fb.modbusOverrides) ? fb.modbusOverrides.length : 0;
+        if (ovLen > 0) fbLabel += ` +${ovLen}`;
       }
 
       return `
@@ -642,7 +654,40 @@
     elements.fbCustomFields.style.display = elements.fbModeInput.value === 'custom' ? 'flex' : 'none';
   }
 
-  function openFallbackDialog(route, existingRule) {
+  function renderEditingOverrides() {
+    if (!editingOverrides.length) {
+      elements.fbOverridesList.innerHTML = '<div class="override-empty">No register-specific overrides configured.</div>';
+      return;
+    }
+    elements.fbOverridesList.innerHTML = editingOverrides.map((ov, idx) => {
+      const unitTxt = ov.unitId < 0 ? 'Unit *' : `Unit ${ov.unitId}`;
+      const fcTxt = ov.functionCode > 0 ? `FC${String(ov.functionCode).padStart(2, '0')}` : 'Any FC';
+      const qtyTxt = ov.quantity > 0 ? ` (x${ov.quantity})` : '';
+      const labelTxt = ov.label ? `<span class="override-row-label">${escapeHtml(ov.label)}</span>` : '';
+      return `
+        <div class="override-row">
+          <div class="override-row-meta">
+            <span class="type-pill type-reverse">${escapeHtml(unitTxt)} &middot; ${escapeHtml(fcTxt)}</span>
+            <strong class="mono">@${ov.address}${escapeHtml(qtyTxt)}</strong>
+            <span>&rarr;</span>
+            <code class="mono">${escapeHtml(ov.value)}</code>
+            ${labelTxt}
+          </div>
+          <button type="button" class="btn btn-xs btn-danger" data-rm-ov="${idx}">Remove</button>
+        </div>
+      `;
+    }).join('');
+
+    elements.fbOverridesList.querySelectorAll('[data-rm-ov]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.getAttribute('data-rm-ov'));
+        editingOverrides.splice(idx, 1);
+        renderEditingOverrides();
+      });
+    });
+  }
+
+  function openFallbackDialog(route, existingRule, prefillOverride) {
     activeFallbackRoute = route;
     elements.fbRouteDisplay.textContent = `Route: ${route}`;
     const rule = existingRule || fallbackRules[route];
@@ -653,9 +698,53 @@
     elements.fbHttpContentTypeInput.value = (rule && rule.httpContentType) || 'application/json';
     elements.fbHttpBodyInput.value = (rule && rule.httpBody) || '{"value":0}';
     elements.fbDeleteBtn.style.display = rule ? 'inline-flex' : 'none';
+
+    editingOverrides = (rule && Array.isArray(rule.modbusOverrides))
+      ? rule.modbusOverrides.map(o => ({ ...o }))
+      : [];
+    renderEditingOverrides();
+
+    elements.ovUnitInput.value = prefillOverride ? String(prefillOverride.unitId) : '1';
+    elements.ovFcInput.value = prefillOverride ? String(prefillOverride.functionCode) : '3';
+    elements.ovAddrInput.value = prefillOverride ? String(prefillOverride.address) : '';
+    elements.ovQtyInput.value = prefillOverride ? String(prefillOverride.quantity || 0) : '0';
+    elements.ovValueInput.value = (prefillOverride && prefillOverride.value) || '0';
+    elements.ovLabelInput.value = (prefillOverride && prefillOverride.label) || '';
+
     updateFallbackModalVisibility();
     elements.fallbackDialog.showModal();
   }
+
+  elements.addOverrideRowBtn.addEventListener('click', () => {
+    const addrRaw = elements.ovAddrInput.value.trim();
+    if (addrRaw === '') {
+      showToast('Please enter a Start Register address', 'error');
+      return;
+    }
+    const addr = Number(addrRaw);
+    if (!Number.isInteger(addr) || addr < 0 || addr > 65535) {
+      showToast('Register address must be 0..65535', 'error');
+      return;
+    }
+    const unitId = Number(elements.ovUnitInput.value);
+    const functionCode = Number(elements.ovFcInput.value);
+    const quantity = Math.max(0, Number(elements.ovQtyInput.value) || 0);
+    const value = elements.ovValueInput.value.trim() || '0';
+    const label = elements.ovLabelInput.value.trim();
+
+    const existingIdx = editingOverrides.findIndex(o =>
+      o.unitId === unitId && o.functionCode === functionCode && o.address === addr && (o.quantity || 0) === quantity
+    );
+    const entry = { unitId, functionCode, address: addr, quantity, value, label };
+    if (existingIdx >= 0) {
+      editingOverrides[existingIdx] = entry;
+    } else {
+      editingOverrides.push(entry);
+    }
+    renderEditingOverrides();
+    elements.ovAddrInput.value = '';
+    elements.ovLabelInput.value = '';
+  });
 
   elements.fbModeInput.addEventListener('change', updateFallbackModalVisibility);
   elements.fbCloseBtn.addEventListener('click', () => elements.fallbackDialog.close());
@@ -688,6 +777,7 @@
       enabled: elements.fbEnabledInput.checked,
       mode: elements.fbModeInput.value,
       modbusValue: elements.fbModbusValueInput.value.trim(),
+      modbusOverrides: editingOverrides,
       httpStatusCode: Number(elements.fbHttpStatusInput.value) || 200,
       httpContentType: elements.fbHttpContentTypeInput.value.trim() || 'application/json',
       httpBody: elements.fbHttpBodyInput.value
@@ -716,6 +806,33 @@
     } finally {
       elements.fbSaveBtn.disabled = false;
     }
+  });
+
+  function extractModbusPrefill(ex) {
+    if (!ex || ex.protocol !== 'modbus') return null;
+    const hexTokens = (ex.reqBody || '').trim().split(/\s+/).filter(Boolean);
+    if (hexTokens.length >= 12) {
+      const b = hexTokens.map(h => parseInt(h, 16));
+      if (b.every(v => !Number.isNaN(v))) {
+        return {
+          unitId: b[6],
+          functionCode: b[7],
+          address: (b[8] << 8) | b[9],
+          quantity: (b[10] << 8) | b[11],
+          value: '0'
+        };
+      }
+    }
+    return null;
+  }
+
+  elements.addModbusOverrideBtn.addEventListener('click', () => {
+    if (!selectedExchange || !selectedExchange.tunnel) return;
+    openFallbackDialog(
+      selectedExchange.tunnel,
+      fallbackRules[selectedExchange.tunnel],
+      extractModbusPrefill(selectedExchange)
+    );
   });
 
   elements.configRouteFallbackBtn.addEventListener('click', () => {
@@ -957,6 +1074,7 @@
     elements.respSizeTag.textContent = formatBytes(ex.respBodySize);
 
     const isModbus = ex.protocol === 'modbus';
+    elements.addModbusOverrideBtn.style.display = isModbus ? 'inline-flex' : 'none';
     elements.reqHeadersTitle.textContent = isModbus ? 'Modbus Request (MBAP / PDU)' : 'Request Headers';
     elements.respHeadersTitle.textContent = isModbus ? 'Modbus Response (MBAP / PDU)' : 'Response Headers';
     elements.reqBodyTitle.textContent = isModbus ? 'Raw Frame (Hex)' : 'Request Body';
