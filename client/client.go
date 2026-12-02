@@ -50,6 +50,7 @@ type Config struct {
 	DialContext      func(ctx context.Context, network, addr string) (net.Conn, error) `opts:"-"`
 	Admin            string                                                            `opts:"name=admin,short=-" help:"An optional address (e.g. 127.0.0.1:9001) to serve the Admin Web UI and REST API."`
 	AdminAuth        string                                                            `opts:"name=admin-auth,short=-" help:"Optional credentials for the Admin Web UI/API in the form <user:pass>."`
+	FallbackRules    string                                                            `opts:"name=fallback-rules,short=-" help:"Optional path to a JSON file used to persist per-route offline fallback rules (defaults to CHISEL_FALLBACK_RULES or /app/config/fallback-rules.json if /app/config exists)."`
 	Verbose          bool                                                              `opts:"name=verbose,short=v" help:"Enable verbose logging"`
 }
 
@@ -217,6 +218,13 @@ func NewClient(c *Config) (*Client, error) {
 	if c.Admin != "" {
 		hub := admin.NewHub("client", chshare.BuildVersion, runtime.Version())
 		hub.SetClientStateProvider(client.GetClientState, client.TriggerReconnect)
+		if rulesPath := admin.ResolveFallbackRulesPath(c.FallbackRules, ""); rulesPath != "" {
+			if n, err := hub.SetFallbackRulesFile(rulesPath); err != nil {
+				client.Infof("Warning: failed to load fallback rules from %s: %v", rulesPath, err)
+			} else {
+				client.Infof("Fallback rules persistence enabled: %s (%d rule(s) loaded)", rulesPath, n)
+			}
+		}
 		client.Logger.SetHook(func(msg string) {
 			hub.AddLog(msg)
 		})

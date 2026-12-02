@@ -27,9 +27,10 @@ import (
 
 // Config is the configuration for the chisel service
 type Config struct {
-	Admin     string        `opts:"name=admin,short=-" help:"An optional address (e.g. 127.0.0.1:9000) to serve the Admin Web UI and REST API."`
-	AdminAuth string        `opts:"name=admin-auth,short=-" help:"Optional credentials for the Admin Web UI/API in the form <user:pass>."`
-	KeySeed   string        `opts:"name=key,short=-" help:"(deprecated use --keygen and --keyfile instead) An optional string to seed the generation of a ECDSA public and private key pair. All communications will be secured using this key pair. Share the subsequent fingerprint with clients to enable detection of man-in-the-middle attacks (defaults to the CHISEL_KEY environment variable, otherwise a new key is generate each run)."`
+	Admin         string        `opts:"name=admin,short=-" help:"An optional address (e.g. 127.0.0.1:9000) to serve the Admin Web UI and REST API."`
+	AdminAuth     string        `opts:"name=admin-auth,short=-" help:"Optional credentials for the Admin Web UI/API in the form <user:pass>."`
+	FallbackRules string        `opts:"name=fallback-rules,short=-" help:"Optional path to a JSON file used to persist per-route offline fallback rules (defaults to CHISEL_FALLBACK_RULES, fallback-rules.json next to --authfile, or /app/config/fallback-rules.json if /app/config exists)."`
+	KeySeed       string        `opts:"name=key,short=-" help:"(deprecated use --keygen and --keyfile instead) An optional string to seed the generation of a ECDSA public and private key pair. All communications will be secured using this key pair. Share the subsequent fingerprint with clients to enable detection of man-in-the-middle attacks (defaults to the CHISEL_KEY environment variable, otherwise a new key is generate each run)."`
 	KeyFile   string        `opts:"name=keyfile,short=-" help:"An optional path to a PEM-encoded SSH private key. When this flag is set, the --key option is ignored, and the provided private key is used to secure all communications. (defaults to the CHISEL_KEY_FILE environment variable). Since ECDSA keys are short, you may also set keyfile to the inline key string itself, exactly as printed by --keygen (a base64 string with a \"ck-\" prefix); no extra base64 encoding is needed."`
 	AuthFile  string        `opts:"name=authfile,short=-" help:"An optional path to a users.json file. This file should be an object with users defined like:\n  {\n    \"<user:pass>\": [\"<addr-regex>\",\"<addr-regex>\"]\n  }\nwhen <user> connects, their <pass> will be verified and then each of the remote addresses will be compared against the list of address regular expressions for a match. Patterns are NOT anchored by default: \"10.0.0.1:80\" also matches \"210.0.0.1:8080\", and \".\" matches any character. Anchor your patterns, e.g. \"^10\\.0\\.0\\.1:80$\". The empty string \"\" matches every address. Addresses will always come in the form \"<remote-host>:<remote-port>\" for normal remotes, \"R:<local-interface>:<local-port>\" for reverse port forwarding remotes, and \"socks\" for SOCKS5 proxy access. Note that SOCKS5 access previously bypassed this list; existing authfiles which should allow SOCKS5 must add an entry matching \"socks\" (the empty wildcard \"\" matches everything, including \"socks\"). This file will be automatically reloaded on change. Reloads apply to new connections and to new tunnels of connected clients; established tunnels are not interrupted."`
 	Auth      string        `opts:"name=auth,short=-" help:"An optional string representing a single user with full access, in the form of <user:pass>. It is equivalent to creating an authfile with {\"<user:pass>\": [\"\"]}. If unset, it will use the environment variable AUTH."`
@@ -153,6 +154,13 @@ func NewServer(c *Config) (*Server, error) {
 	if c.Admin != "" {
 		hub := admin.NewHub("server", chshare.BuildVersion, runtime.Version())
 		hub.SetServerStateProvider(server.GetServerState, server.CloseSession)
+		if rulesPath := admin.ResolveFallbackRulesPath(c.FallbackRules, c.AuthFile); rulesPath != "" {
+			if n, err := hub.SetFallbackRulesFile(rulesPath); err != nil {
+				server.Infof("Warning: failed to load fallback rules from %s: %v", rulesPath, err)
+			} else {
+				server.Infof("Fallback rules persistence enabled: %s (%d rule(s) loaded)", rulesPath, n)
+			}
+		}
 		server.Logger.SetHook(func(msg string) {
 			hub.AddLog(msg)
 		})

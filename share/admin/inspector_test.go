@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -1015,5 +1017,130 @@ func TestInspectorModbusPartialRegisterPatch(t *testing.T) {
 	}
 	if gotBulk[9+32*2] != 0x00 || gotBulk[9+32*2+1] != 0x00 || gotBulk[9+33*2] != 0x00 || gotBulk[9+33*2+1] != 0x00 {
 		t.Fatalf("expected Reg[32..33] patched to 00 00 00 00, got %x", gotBulk[9+64:9+68])
+	}
+}
+
+func TestFallbackRulesPersistence(t *testing.T) {
+	dir := t.TempDir()
+	rulesPath := filepath.Join(dir, "config", "fallback-rules.json")
+
+	hub1 := NewHub("server", "1.0.0-test", "go1.25")
+	n, err := hub1.SetFallbackRulesFile(rulesPath)
+	if err != nil {
+		t.Fatalf("missing file should not fail: %v", err)
+	}
+	if n != 0 {
+		t.Fatalf("expected 0 rules from missing file, got %d", n)
+	}
+	if hub1.FallbackRulesFile() != rulesPath {
+		t.Fatalf("expected rulesFile %q, got %q", rulesPath, hub1.FallbackRulesFile())
+	}
+
+	idx32 := 32
+	hub1.SetFallbackRule(FallbackRule{
+		Route:   "R:10014=>192.168.178.66:502",
+		Enabled: true,
+		Mode:    "last_valid",
+		ModbusOverrides: []ModbusOverride{
+			{
+				UnitID:       1,
+				FunctionCode: 3,
+				Address:      40072,
+				Quantity:     50,
+				RegIndex:     &idx32,
+				Value:        "0, 0",
+				Label:        "Momentanleistung",
+			},
+		},
+	})
+	hub1.SetFallbackRule(FallbackRule{
+		Route:           "R:10010=>192.168.178.10:80",
+		Enabled:         true,
+		Mode:            "custom",
+		HTTPStatusCode:  503,
+		HTTPContentType: "application/json",
+		HTTPBody:        `{"offline":true}`,
+	})
+
+	raw, err := os.ReadFile(rulesPath)
+	if err != nil {
+		t.Fatalf("expected rules file written to %s: %v", rulesPath, err)
+	}
+	var diskRules []FallbackRule
+	if err := json.Unmarshal(raw, &diskRules); err != nil {
+		t.Fatalf("invalid json written: %v\n%s", err, string(raw))
+	}
+	if len(diskRules) != 2 || diskRules[0].Route != "R:10010=>192.168.178.10:80" || diskRules[1].Route != "R:10014=>192.168.178.66:502" {
+		t.Fatalf("unexpected sorted disk rules: %+v", diskRules)
+	}
+
+	// Reload in a fresh Hub
+	hub2 := NewHub("server", "1.0.0-test", "go1.25")
+	loaded, err := hub2.SetFallbackRulesFile(rulesPath)
+	if err != nil {
+		t.Fatalf("reload failed: %v", err)
+	}
+	if loaded != 2 {
+		t.Fatalf("expected 2 loaded rules, got %d", loaded)
+	}
+
+	rModbus := hub2.GetFallbackRule("R:10014=>192.168.178.66:502")
+	if rModbus == nil || !rModbus.Enabled || rModbus.Mode != "last_valid" || len(rModbus.ModbusOverrides) != 1 {
+		t.Fatalf("reloaded modbus rule mismatch: %+v", rModbus)
+	}
+	ov := rModbus.ModbusOverrides[0]
+	if ov.RegIndex == nil || *ov.RegIndex != 32 || ov.Value != "0, 0" || ov.Label != "Momentanleistung" {
+		t.Fatalf("reloaded override mismatch: %+v", ov)
+	}
+
+	rHTTP := hub2.GetFallbackRule("R:10010=>192.168.178.10:80")
+	if rHTTP == nil || rHTTP.HTTPStatusCode != 503 || rHTTP.HTTPBody != `{"offline":true}` {
+		t.Fatalf("reloaded http rule mismatch: %+v", rHTTP)
+	}
+
+	// Delete one rule and verify persisted deletion
+	hub2.DeleteFallbackRule("R:10010=>192.168.178.10:80")
+	hub3 := NewHub("server", "1.0.0-test", "go1.25")
+	loaded3, err := hub3.SetFallbackRulesFile(rulesPath)
+	if err != nil {
+		t.Fatalf("reload after delete failed: %v", err)
+	}
+	if loaded3 != 1 || hub3.GetFallbackRule("R:10010=>192.168.178.10:80") != nil || hub3.GetFallbackRule("R:10014=>192.168.178.66:502") == nil {
+		t.Fatalf("expected deleted rule to stay deleted after reload (loaded=%d)", loaded3)
+	}
+
+	// Verify map-keyed JSON format is also accepted
+	mapJSON := `{"R:10015=>192.168.178.67:502":{"enabled":true,"mode":"zero"}}`
+	mapPath := filepath.Join(dir, "rules-map.json")
+	if err := os.WriteFile(mapPath, []byte(mapJSON), 0644); err != nil {
+		t.Fatalf("write map json: %v", err)
+	}
+	hub4 := NewHub("server", "1.0.0-test", "go1.25")
+	loaded4, err := hub4.SetFallbackRulesFile(mapPath)
+	if err != nil {
+		t.Fatalf("load map json failed: %v", err)
+	}
+	if loaded4 != 1 {
+		t.Fatalf("expected 1 rule from map json, got %d", loaded4)
+	}
+	rMap := hub4.GetFallbackRule("R:10015=>192.168.178.67:502")
+	if rMap == nil || !rMap.Enabled || rMap.Mode != "zero" {
+		t.Fatalf("unexpected map json rule: %+v", rMap)
+	}
+}
+
+func TestResolveFallbackRulesPath(t *testing.T) {
+	t.Setenv("CHISEL_FALLBACK_RULES", "/tmp/env-rules.json")
+	if got := ResolveFallbackRulesPath("/tmp/explicit.json", "/app/config/users.json"); got != "/tmp/explicit.json" {
+		t.Fatalf("explicit should win, got %q", got)
+	}
+	if got := ResolveFallbackRulesPath("", "/app/config/users.json"); got != "/tmp/env-rules.json" {
+		t.Fatalf("env should beat authfile, got %q", got)
+	}
+
+	t.Setenv("CHISEL_FALLBACK_RULES", "")
+	wantFromAuth := filepath.Join("/app/config", "fallback-rules.json")
+	if got := ResolveFallbackRulesPath("", "/app/config/users.json"); got != wantFromAuth {
+		t.Fatalf("expected %q beside authfile, got %q", wantFromAuth, got)
 	}
 }

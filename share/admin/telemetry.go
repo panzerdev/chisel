@@ -112,6 +112,8 @@ type Hub struct {
 	fallbackCache   map[string]*fallbackEntry
 	fallbackOrder   []string
 	fallbackRules   map[string]*FallbackRule
+	rulesFilePath   string
+	rulesSaveMu     sync.Mutex
 
 	// Callbacks to query live server or client state
 	serverStateFn func() *ServerState
@@ -474,6 +476,9 @@ func (h *Hub) SetFallbackRule(rule FallbackRule) {
 	h.mu.Lock()
 	h.fallbackRules[rule.Route] = cp
 	h.mu.Unlock()
+	if err := h.saveFallbackRules(); err != nil {
+		h.AddLog(fmt.Sprintf("admin: failed to save fallback rules: %v", err))
+	}
 }
 
 // GetFallbackRule returns a copy of the configured rule for route, or nil.
@@ -504,6 +509,9 @@ func (h *Hub) DeleteFallbackRule(route string) {
 	h.mu.Lock()
 	delete(h.fallbackRules, route)
 	h.mu.Unlock()
+	if err := h.saveFallbackRules(); err != nil {
+		h.AddLog(fmt.Sprintf("admin: failed to save fallback rules: %v", err))
+	}
 }
 
 // resolveFallbackRule returns the effective fallback rule for route, falling back
