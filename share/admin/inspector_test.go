@@ -548,4 +548,32 @@ func TestInspectorModbusTCPCaptureAndFallback(t *testing.T) {
 	if top.Protocol != "modbus" || top.Method != "MODBUS" || !top.ServedFromCache || top.User != "tino" || !strings.Contains(top.Error, "no route to host") {
 		t.Fatalf("unexpected modbus fallback summary: %+v", top)
 	}
+
+	// Verify parsed MBAP/PDU headers & decoded register values on both live and cached exchanges
+	liveEx := hub.GetExchange(summaries[1].ID)
+	if liveEx == nil {
+		t.Fatalf("expected live modbus exchange")
+	}
+	if len(liveEx.ReqHeaders["Unit-ID"]) == 0 || liveEx.ReqHeaders["Start-Address"][0] != "0 (0x0000)" {
+		t.Fatalf("unexpected modbus req headers: %+v", liveEx.ReqHeaders)
+	}
+	if !strings.Contains(liveEx.ReqParsed, "start=0 (0x0000), quantity=2") {
+		t.Fatalf("unexpected modbus reqParsed: %q", liveEx.ReqParsed)
+	}
+	if !strings.Contains(liveEx.RespParsed, "0x1234 | uint16=4660") ||
+		!strings.Contains(liveEx.RespParsed, "0x5678 | uint16=22136") ||
+		!strings.Contains(liveEx.RespParsed, "uint32=305419896") {
+		t.Fatalf("unexpected modbus respParsed: %q", liveEx.RespParsed)
+	}
+
+	cachedEx := hub.GetExchange(top.ID)
+	if cachedEx == nil {
+		t.Fatalf("expected cached modbus exchange")
+	}
+	if !strings.Contains(cachedEx.RespHeaders["Transaction-ID"][0], "0x0042") {
+		t.Fatalf("expected patched TxID 0x0042 in cached RespHeaders, got %+v", cachedEx.RespHeaders)
+	}
+	if !strings.Contains(cachedEx.RespParsed, "0x1234 | uint16=4660") {
+		t.Fatalf("expected parsed registers on cached fallback, got %q", cachedEx.RespParsed)
+	}
 }

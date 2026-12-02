@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -65,6 +66,7 @@ type HTTPExchange struct {
 	Path            string              `json:"path"`
 	Proto           string              `json:"proto"`
 	ReqHeaders      map[string][]string `json:"reqHeaders"`
+	ReqParsed       string              `json:"reqParsed,omitempty"`
 	ReqBody         string              `json:"reqBody"`
 	ReqBodySize     int64               `json:"reqBodySize"`
 	ReqTruncated    bool                `json:"reqTruncated"`
@@ -72,6 +74,7 @@ type HTTPExchange struct {
 	StatusCode      int                 `json:"statusCode"`
 	Status          string              `json:"status"`
 	RespHeaders     map[string][]string `json:"respHeaders"`
+	RespParsed      string              `json:"respParsed,omitempty"`
 	RespBody        string              `json:"respBody"`
 	RespBodySize    int64               `json:"respBodySize"`
 	RespTruncated   bool                `json:"respTruncated"`
@@ -466,6 +469,8 @@ func (h *Hub) inspectModbusStream(user, direction, tunnelLabel, targetAddr strin
 
 		reqHex := formatHexBytes(reqFrame)
 		respHex := formatHexBytes(respFrame)
+		reqHeaders, reqParsed := parseModbusRequest(reqFrame)
+		respHeaders, respParsed := parseModbusResponse(reqFrame, respFrame)
 		ex := &HTTPExchange{
 			Timestamp:    reqStart,
 			User:         user,
@@ -477,10 +482,14 @@ func (h *Hub) inspectModbusStream(user, direction, tunnelLabel, targetAddr strin
 			Host:         targetAddr,
 			Path:         formatModbusSummary(reqFrame),
 			Proto:        "Modbus/TCP",
+			ReqHeaders:   reqHeaders,
+			ReqParsed:    reqParsed,
 			ReqBody:      reqHex,
 			ReqBodySize:  int64(len(reqFrame)),
 			StatusCode:   statusCode,
 			Status:       statusText,
+			RespHeaders:  respHeaders,
+			RespParsed:   respParsed,
 			RespBody:     respHex,
 			RespBodySize: int64(len(respFrame)),
 			DurationMs:   durationMs,
@@ -787,6 +796,7 @@ func (h *Hub) handleModbusErrorFallback(user, direction, tunnelLabel, targetAddr
 		}
 		reqStart := time.Now()
 		reqHex := formatHexBytes(reqFrame)
+		reqHeaders, reqParsed := parseModbusRequest(reqFrame)
 
 		if h.IsFallbackEnabled() {
 			if entry := h.getFallback(modbusCacheKey(tunnelLabel, reqFrame)); entry != nil && len(entry.RawFrame) >= 8 {
@@ -796,6 +806,7 @@ func (h *Hub) handleModbusErrorFallback(user, direction, tunnelLabel, targetAddr
 				reply[1] = reqFrame[1]
 
 				if _, writeErr := src.Write(reply); writeErr == nil {
+					respHeaders, respParsed := parseModbusResponse(reqFrame, reply)
 					h.AddExchange(&HTTPExchange{
 						Timestamp:       reqStart,
 						User:            user,
@@ -807,10 +818,14 @@ func (h *Hub) handleModbusErrorFallback(user, direction, tunnelLabel, targetAddr
 						Host:            targetAddr,
 						Path:            formatModbusSummary(reqFrame),
 						Proto:           "Modbus/TCP",
+						ReqHeaders:      reqHeaders,
+						ReqParsed:       reqParsed,
 						ReqBody:         reqHex,
 						ReqBodySize:     int64(len(reqFrame)),
 						StatusCode:      200,
 						Status:          "200 Cached Fallback",
+						RespHeaders:     respHeaders,
+						RespParsed:      respParsed,
 						RespBody:        formatHexBytes(reply),
 						RespBodySize:    int64(len(reply)),
 						DurationMs:      time.Since(reqStart).Milliseconds(),
@@ -833,6 +848,8 @@ func (h *Hub) handleModbusErrorFallback(user, direction, tunnelLabel, targetAddr
 			Host:        targetAddr,
 			Path:        formatModbusSummary(reqFrame),
 			Proto:       "Modbus/TCP",
+			ReqHeaders:  reqHeaders,
+			ReqParsed:   reqParsed,
 			ReqBody:     reqHex,
 			ReqBodySize: int64(len(reqFrame)),
 			StatusCode:  502,
@@ -841,6 +858,240 @@ func (h *Hub) handleModbusErrorFallback(user, direction, tunnelLabel, targetAddr
 		})
 		return
 	}
+}
+
+func modbusExceptionText(code byte) string {
+	switch code {
+	case 0x01:
+		return "Illegal Function"
+	case 0x02:
+		return "Illegal Data Address"
+	case 0x03:
+		return "Illegal Data Value"
+	case 0x04:
+		return "Server Device Failure"
+	case 0x05:
+		return "Acknowledge"
+	case 0x06:
+		return "Server Device Busy"
+	case 0x0A:
+		return "Gateway Path Unavailable"
+	case 0x0B:
+		return "Gateway Target Device Failed to Respond"
+	default:
+		return fmt.Sprintf("Exception 0x%02X", code)
+	}
+}
+
+func modbusMBAPHeaders(frame []byte) map[string][]string {
+	if len(frame) < 8 {
+		return nil
+	}
+	txID := binary.BigEndian.Uint16(frame[0:2])
+	protoID := binary.BigEndian.Uint16(frame[2:4])
+	length := binary.BigEndian.Uint16(frame[4:6])
+	unitID := frame[6]
+	fc := frame[7]
+	fcStr := fmt.Sprintf("0x%02X (%d - %s)", fc, fc&0x7f, modbusFunctionName(fc))
+	if fc&0x80 != 0 {
+		fcStr = fmt.Sprintf("0x%02X (Exception for FC%02d - %s)", fc, fc&0x7f, modbusFunctionName(fc))
+	}
+	return map[string][]string{
+		"Transaction-ID": {fmt.Sprintf("0x%04X (%d)", txID, txID)},
+		"Protocol-ID":    {fmt.Sprintf("0x%04X (Modbus TCP)", protoID)},
+		"Length":         {fmt.Sprintf("%d bytes", length)},
+		"Unit-ID":        {fmt.Sprintf("%d (0x%02X)", unitID, unitID)},
+		"Function-Code":  {fcStr},
+	}
+}
+
+func formatModbusRegisters(startAddr uint16, data []byte) string {
+	regCount := len(data) / 2
+	if regCount == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	for i := 0; i < regCount; i++ {
+		off := i * 2
+		u16 := binary.BigEndian.Uint16(data[off : off+2])
+		i16 := int16(u16)
+		addr := startAddr + uint16(i)
+		fmt.Fprintf(&sb, "Reg[%d] (addr %d): 0x%04X | uint16=%-5d | int16=%d", i, addr, u16, u16, i16)
+		if i%2 == 0 && off+4 <= len(data) {
+			u32 := binary.BigEndian.Uint32(data[off : off+4])
+			i32 := int32(u32)
+			f32 := math.Float32frombits(u32)
+			fmt.Fprintf(&sb, "   ||  32-bit: uint32=%d, int32=%d, float32=%g", u32, i32, f32)
+		}
+		sb.WriteByte('\n')
+	}
+	if ascii, ok := formatModbusASCII(data); ok {
+		fmt.Fprintf(&sb, "ASCII: %q\n", ascii)
+	}
+	return strings.TrimRight(sb.String(), "\n")
+}
+
+func formatModbusASCII(data []byte) (string, bool) {
+	if len(data) < 2 {
+		return "", false
+	}
+	var sb strings.Builder
+	hasPrintable := false
+	for _, b := range data {
+		if b == 0x00 {
+			continue
+		}
+		if b < 0x20 || b > 0x7e {
+			return "", false
+		}
+		hasPrintable = true
+		sb.WriteByte(b)
+	}
+	return sb.String(), hasPrintable
+}
+
+func formatModbusCoils(startAddr uint16, data []byte, maxCoils int) string {
+	totalBits := len(data) * 8
+	if maxCoils > 0 && maxCoils < totalBits {
+		totalBits = maxCoils
+	}
+	var sb strings.Builder
+	for i := 0; i < totalBits; i++ {
+		byteIdx := i / 8
+		bitIdx := uint(i % 8)
+		state := "OFF (0)"
+		if (data[byteIdx] & (1 << bitIdx)) != 0 {
+			state = "ON  (1)"
+		}
+		fmt.Fprintf(&sb, "Bit[%d] (addr %d): %s\n", i, startAddr+uint16(i), state)
+	}
+	return strings.TrimRight(sb.String(), "\n")
+}
+
+func parseModbusRequest(frame []byte) (map[string][]string, string) {
+	hdrs := modbusMBAPHeaders(frame)
+	if hdrs == nil {
+		return nil, ""
+	}
+	fc := frame[7]
+	var lines []string
+	switch fc {
+	case 1, 2, 3, 4:
+		if len(frame) >= 12 {
+			addr := binary.BigEndian.Uint16(frame[8:10])
+			qty := binary.BigEndian.Uint16(frame[10:12])
+			hdrs["Start-Address"] = []string{fmt.Sprintf("%d (0x%04X)", addr, addr)}
+			hdrs["Quantity"] = []string{fmt.Sprintf("%d", qty)}
+			lines = append(lines, fmt.Sprintf("%s: start=%d (0x%04X), quantity=%d", modbusFunctionName(fc), addr, addr, qty))
+		}
+	case 5:
+		if len(frame) >= 12 {
+			addr := binary.BigEndian.Uint16(frame[8:10])
+			val := binary.BigEndian.Uint16(frame[10:12])
+			coilState := fmt.Sprintf("0x%04X", val)
+			if val == 0xFF00 {
+				coilState = "ON (0xFF00)"
+			} else if val == 0x0000 {
+				coilState = "OFF (0x0000)"
+			}
+			hdrs["Address"] = []string{fmt.Sprintf("%d (0x%04X)", addr, addr)}
+			hdrs["Value"] = []string{coilState}
+			lines = append(lines, fmt.Sprintf("Write Single Coil: addr=%d, value=%s", addr, coilState))
+		}
+	case 6:
+		if len(frame) >= 12 {
+			addr := binary.BigEndian.Uint16(frame[8:10])
+			u16 := binary.BigEndian.Uint16(frame[10:12])
+			hdrs["Address"] = []string{fmt.Sprintf("%d (0x%04X)", addr, addr)}
+			hdrs["Value"] = []string{fmt.Sprintf("0x%04X (uint16=%d, int16=%d)", u16, u16, int16(u16))}
+			lines = append(lines, fmt.Sprintf("Write Single Reg: addr=%d -> 0x%04X | uint16=%d | int16=%d", addr, u16, u16, int16(u16)))
+		}
+	case 15:
+		if len(frame) >= 13 {
+			addr := binary.BigEndian.Uint16(frame[8:10])
+			qty := binary.BigEndian.Uint16(frame[10:12])
+			bc := int(frame[12])
+			hdrs["Start-Address"] = []string{fmt.Sprintf("%d (0x%04X)", addr, addr)}
+			hdrs["Quantity"] = []string{fmt.Sprintf("%d", qty)}
+			hdrs["Byte-Count"] = []string{fmt.Sprintf("%d", bc)}
+			if len(frame) >= 13+bc {
+				lines = append(lines, formatModbusCoils(addr, frame[13:13+bc], int(qty)))
+			}
+		}
+	case 16:
+		if len(frame) >= 13 {
+			addr := binary.BigEndian.Uint16(frame[8:10])
+			qty := binary.BigEndian.Uint16(frame[10:12])
+			bc := int(frame[12])
+			hdrs["Start-Address"] = []string{fmt.Sprintf("%d (0x%04X)", addr, addr)}
+			hdrs["Quantity"] = []string{fmt.Sprintf("%d", qty)}
+			hdrs["Byte-Count"] = []string{fmt.Sprintf("%d", bc)}
+			if len(frame) >= 13+bc {
+				lines = append(lines, formatModbusRegisters(addr, frame[13:13+bc]))
+			}
+		}
+	}
+	return hdrs, strings.Join(lines, "\n")
+}
+
+func parseModbusResponse(reqFrame, respFrame []byte) (map[string][]string, string) {
+	hdrs := modbusMBAPHeaders(respFrame)
+	if hdrs == nil {
+		return nil, ""
+	}
+	fc := respFrame[7]
+	if fc&0x80 != 0 {
+		if len(respFrame) >= 9 {
+			exCode := respFrame[8]
+			exDesc := modbusExceptionText(exCode)
+			hdrs["Exception-Code"] = []string{fmt.Sprintf("0x%02X (%s)", exCode, exDesc)}
+			return hdrs, fmt.Sprintf("Modbus Exception: FC%02d failed with 0x%02X (%s)", fc&0x7f, exCode, exDesc)
+		}
+		return hdrs, "Modbus Exception"
+	}
+
+	var startAddr uint16
+	var reqQty int
+	if len(reqFrame) >= 12 {
+		startAddr = binary.BigEndian.Uint16(reqFrame[8:10])
+		reqQty = int(binary.BigEndian.Uint16(reqFrame[10:12]))
+	}
+
+	switch fc {
+	case 1, 2:
+		if len(respFrame) >= 9 {
+			bc := int(respFrame[8])
+			hdrs["Byte-Count"] = []string{fmt.Sprintf("%d", bc)}
+			if len(respFrame) >= 9+bc {
+				return hdrs, formatModbusCoils(startAddr, respFrame[9:9+bc], reqQty)
+			}
+		}
+	case 3, 4:
+		if len(respFrame) >= 9 {
+			bc := int(respFrame[8])
+			hdrs["Byte-Count"] = []string{fmt.Sprintf("%d (%d registers)", bc, bc/2)}
+			if len(respFrame) >= 9+bc {
+				return hdrs, formatModbusRegisters(startAddr, respFrame[9:9+bc])
+			}
+		}
+	case 5, 6:
+		if len(respFrame) >= 12 {
+			addr := binary.BigEndian.Uint16(respFrame[8:10])
+			val := binary.BigEndian.Uint16(respFrame[10:12])
+			hdrs["Address"] = []string{fmt.Sprintf("%d (0x%04X)", addr, addr)}
+			hdrs["Value"] = []string{fmt.Sprintf("0x%04X (uint16=%d)", val, val)}
+			return hdrs, fmt.Sprintf("Ack %s: addr=%d, value=0x%04X (uint16=%d, int16=%d)", modbusFunctionName(fc), addr, val, val, int16(val))
+		}
+	case 15, 16:
+		if len(respFrame) >= 12 {
+			addr := binary.BigEndian.Uint16(respFrame[8:10])
+			qty := binary.BigEndian.Uint16(respFrame[10:12])
+			hdrs["Start-Address"] = []string{fmt.Sprintf("%d (0x%04X)", addr, addr)}
+			hdrs["Quantity"] = []string{fmt.Sprintf("%d", qty)}
+			return hdrs, fmt.Sprintf("Ack %s: start=%d, quantity=%d", modbusFunctionName(fc), addr, qty)
+		}
+	}
+	return hdrs, ""
 }
 
 // readLimitedBody reads up to limit bytes for capture and drains the rest so

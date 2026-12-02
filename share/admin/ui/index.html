@@ -319,13 +319,22 @@
                 <div class="subtab-pane active" id="subpaneReq">
                   <div class="detail-section">
                     <div class="section-hdr">
-                      <span>Request Headers</span>
+                      <span id="reqHeadersTitle">Request Headers</span>
                     </div>
                     <div class="headers-table-wrap" id="reqHeadersTable"></div>
                   </div>
+                  <div class="detail-section" id="reqParsedSection" style="display: none;">
+                    <div class="section-hdr">
+                      <span>Parsed Modbus Request</span>
+                      <div class="section-tools">
+                        <button class="btn btn-xs" id="copyReqParsedBtn" type="button">Copy</button>
+                      </div>
+                    </div>
+                    <pre class="payload-pre" id="reqParsedPre"></pre>
+                  </div>
                   <div class="detail-section">
                     <div class="section-hdr">
-                      <span>Request Body</span>
+                      <span id="reqBodyTitle">Request Body</span>
                       <div class="section-tools">
                         <span class="warn-chip" id="reqTruncBadge" style="display: none;">Truncated (64 KiB cap)</span>
                         <span class="warn-chip" id="reqBinBadge" style="display: none;">Binary (Base64)</span>
@@ -341,13 +350,22 @@
                 <div class="subtab-pane" id="subpaneResp">
                   <div class="detail-section">
                     <div class="section-hdr">
-                      <span>Response Headers</span>
+                      <span id="respHeadersTitle">Response Headers</span>
                     </div>
                     <div class="headers-table-wrap" id="respHeadersTable"></div>
                   </div>
+                  <div class="detail-section" id="respParsedSection" style="display: none;">
+                    <div class="section-hdr">
+                      <span>Parsed Modbus Response</span>
+                      <div class="section-tools">
+                        <button class="btn btn-xs" id="copyRespParsedBtn" type="button">Copy</button>
+                      </div>
+                    </div>
+                    <pre class="payload-pre" id="respParsedPre"></pre>
+                  </div>
                   <div class="detail-section">
                     <div class="section-hdr">
-                      <span>Response Body</span>
+                      <span id="respBodyTitle">Response Body</span>
                       <div class="section-tools">
                         <span class="warn-chip" id="respTruncBadge" style="display: none;">Truncated (64 KiB cap)</span>
                         <span class="warn-chip" id="respBinBadge" style="display: none;">Binary (Base64)</span>

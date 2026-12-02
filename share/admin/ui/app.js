@@ -65,8 +65,18 @@
     editReplayBtn: document.getElementById('editReplayBtn'),
     reqSizeTag: document.getElementById('reqSizeTag'),
     respSizeTag: document.getElementById('respSizeTag'),
+    reqHeadersTitle: document.getElementById('reqHeadersTitle'),
+    respHeadersTitle: document.getElementById('respHeadersTitle'),
+    reqBodyTitle: document.getElementById('reqBodyTitle'),
+    respBodyTitle: document.getElementById('respBodyTitle'),
     reqHeadersTable: document.getElementById('reqHeadersTable'),
     respHeadersTable: document.getElementById('respHeadersTable'),
+    reqParsedSection: document.getElementById('reqParsedSection'),
+    respParsedSection: document.getElementById('respParsedSection'),
+    reqParsedPre: document.getElementById('reqParsedPre'),
+    respParsedPre: document.getElementById('respParsedPre'),
+    copyReqParsedBtn: document.getElementById('copyReqParsedBtn'),
+    copyRespParsedBtn: document.getElementById('copyRespParsedBtn'),
     reqBodyPre: document.getElementById('reqBodyPre'),
     respBodyPre: document.getElementById('respBodyPre'),
     reqTruncBadge: document.getElementById('reqTruncBadge'),
@@ -842,8 +852,29 @@
     elements.reqSizeTag.textContent = formatBytes(ex.reqBodySize);
     elements.respSizeTag.textContent = formatBytes(ex.respBodySize);
 
+    const isModbus = ex.protocol === 'modbus';
+    elements.reqHeadersTitle.textContent = isModbus ? 'Modbus Request (MBAP / PDU)' : 'Request Headers';
+    elements.respHeadersTitle.textContent = isModbus ? 'Modbus Response (MBAP / PDU)' : 'Response Headers';
+    elements.reqBodyTitle.textContent = isModbus ? 'Raw Frame (Hex)' : 'Request Body';
+    elements.respBodyTitle.textContent = isModbus ? 'Raw Frame (Hex)' : 'Response Body';
+
     renderHeadersTable(elements.reqHeadersTable, ex.reqHeaders);
     renderHeadersTable(elements.respHeadersTable, ex.respHeaders);
+
+    if (ex.reqParsed) {
+      elements.reqParsedSection.style.display = 'flex';
+      elements.reqParsedPre.textContent = ex.reqParsed;
+    } else {
+      elements.reqParsedSection.style.display = 'none';
+      elements.reqParsedPre.textContent = '';
+    }
+    if (ex.respParsed) {
+      elements.respParsedSection.style.display = 'flex';
+      elements.respParsedPre.textContent = ex.respParsed;
+    } else {
+      elements.respParsedSection.style.display = 'none';
+      elements.respParsedPre.textContent = '';
+    }
 
     elements.reqTruncBadge.style.display = ex.reqTruncated ? 'inline-block' : 'none';
     elements.respTruncBadge.style.display = ex.respTruncated ? 'inline-block' : 'none';
@@ -883,6 +914,14 @@
 
   elements.copyRespBodyBtn.addEventListener('click', () => {
     copyText(elements.respBodyPre.textContent, 'Response body');
+  });
+
+  elements.copyReqParsedBtn.addEventListener('click', () => {
+    copyText(elements.reqParsedPre.textContent, 'Parsed Modbus request');
+  });
+
+  elements.copyRespParsedBtn.addEventListener('click', () => {
+    copyText(elements.respParsedPre.textContent, 'Parsed Modbus response');
   });
 
   // One-click instant Replay
